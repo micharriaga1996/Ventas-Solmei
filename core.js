@@ -1,0 +1,486 @@
+/* Núcleo de la app: estado, almacenamiento, datos de ejemplo, IA y descargas. */
+(function () {
+  'use strict';
+  var D = window.SOLMEI_DATA, E = window.Engine;
+  var App = window.App = { D: D, E: E, ui: {} };
+  var S = App.S = {
+    role: 'aplicaciones', levs: [], cfg: E.clone(D.CONFIG_DEFAULT), cfgExists: false, fotos: {}, db: null, storage: 'conectando', readOnly: false,
+    view: 'dashboard', levId: null, tab: 'levantamiento', filtro: { estado: 'todos', q: '' }, periodo: 0, cargando: true,
+    actFiltro: { q: '', rol: '' }, draft: null, busy: {}, chat: {}, comunQ: '', comunResp: null, seeding: false, avisoLectura: false, verTodasAlertas: false
+  };
+
+  var now = function () { return Date.now(); };
+  App.now = now;
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  App.$ = $;
+
+  App.toast = function (msg, kind) {
+    var box = $('#toasts'); if (!box) return;
+    var t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = msg; box.appendChild(t);
+    setTimeout(function () { t.remove(); }, kind === 'error' ? 7500 : 3600);
+  };
+
+  App.fmtDur = function (h) {
+    if (h == null) return 'Sin datos';
+    if (h < 1) return Math.max(1, Math.round(h * 60)) + ' min';
+    if (h < 48) return (Math.round(h * 10) / 10).toString().replace('.', ',') + ' h';
+    var d = Math.floor(h / 24), r = Math.round(h - d * 24);
+    return d + ' d' + (r ? ' ' + r + ' h' : '');
+  };
+  App.fmtFecha = function (iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  };
+  App.fmtSeg = function (s) { s = Math.max(0, Math.round(Number(s) || 0)); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' min'; };
+  App.fmtDia = function (iso) { return iso ? new Date(iso).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; };
+
+  /* ---------------------------------------------------------- capacidades de la plataforma */
+  var caps = {};
+  App.cap = function (name) {
+    if (caps[name]) return caps[name];
+    var p;
+    if (!window.claude || typeof window.claude.use !== 'function') p = Promise.resolve(null);
+    else { try { p = Promise.resolve(window.claude.use(name)).catch(function () { return null; }); } catch (e) { p = Promise.resolve(null); } }
+    caps[name] = p; return p;
+  };
+
+  /* ------------------------------------------------------------------- almacenamiento */
+  function mergeCfg(saved) {
+    var def = E.clone(D.CONFIG_DEFAULT), out = def;
+    if (!saved) return out;
+    Object.keys(saved).forEach(function (k) {
+      if (k === 'seeded') return;
+      var v = saved[k], d = def[k];
+      if (v && typeof v === 'object' && !Array.isArray(v) && d && typeof d === 'object' && !Array.isArray(d)) {
+        out[k] = Object.assign({}, d, v);
+        if (k === 'textos') { ['responsabilidades', 'exclusiones'].forEach(function (a) { if (!Array.isArray(out.textos[a])) out.textos[a] = d[a]; }); }
+      } else if (v !== undefined) out[k] = v;
+    });
+    return out;
+  }
+  App.mergeCfg = mergeCfg;
+
+  function sortLevs() { S.levs.sort(function (a, b) { return String(b.creadoEn).localeCompare(String(a.creadoEn)); }); }
+  function upsertLocal(lev) {
+    var i = S.levs.findIndex(function (l) { return l.id === lev.id; });
+    if (i >= 0) S.levs[i] = lev; else S.levs.push(lev);
+    sortLevs();
+    App.ui.render();
+  }
+
+  var chains = {};
+  function enqueue(id, fn) { chains[id] = (chains[id] || Promise.resolve()).then(fn, fn); return chains[id]; }
+  function avisoLectura() { if (!S.avisoLectura) { S.avisoLectura = true; App.toast('Tu acceso es de solo lectura: los cambios se ven aquí pero no se guardan.', 'error'); } }
+
+  App.persistLev = function (lev) {
+    lev = E.clone(lev); upsertLocal(lev);
+    if (!S.db) return Promise.resolve(true);
+    if (S.readOnly) { avisoLectura(); return Promise.resolve(false); }
+    return enqueue(lev.id, function () { return S.db.doc('levantamientos/' + lev.id).set(lev); }).then(function () { return true; }, function (e) {
+      App.toast('No se pudo guardar en la nube (' + ((e && (e.code || e.message)) || 'error') + '). El cambio queda solo en esta pantalla.', 'error'); return false;
+    });
+  };
+  App.persistCfg = function (cfg) {
+    S.cfg = mergeCfg(cfg); S.cfgExists = true; App.ui.render();
+    if (!S.db) return Promise.resolve(true);
+    if (S.readOnly) { avisoLectura(); return Promise.resolve(false); }
+    return enqueue('cfg', function () { return S.db.doc('config/main').set(Object.assign({}, S.cfg, { seeded: true })); }).then(function () { return true; }, function (e) {
+      App.toast('No se pudo guardar la configuración (' + ((e && (e.code || e.message)) || 'error') + ').', 'error'); return false;
+    });
+  };
+  App.borrarLev = function (id) {
+    S.levs = S.levs.filter(function (l) { return l.id !== id; }); delete S.fotos[id];
+    App.ui.render();
+    if (!S.db || S.readOnly) return Promise.resolve(true);
+    var fs = (App._fotoIds && App._fotoIds[id]) || [], as = (App._audioIds && App._audioIds[id]) || [];
+    return enqueue(id, function () {
+      return S.db.doc('levantamientos/' + id).delete().then(function () { return Promise.all(fs.map(function (fid) { return S.db.doc('fotos/' + fid).delete(); }).concat(as.map(function (aid) { return S.db.doc('audios/' + aid).delete(); }))); });
+    }).then(function () { return true; }, function () { App.toast('No se pudo eliminar en la nube.', 'error'); return false; });
+  };
+  App._fotoIds = {};
+  App.guardarFotos = function (levId, fotos) {
+    S.fotos[levId] = fotos.slice();
+    App._fotoIds[levId] = fotos.map(function (f) { return levId + '_' + f.id; });
+    if (!S.db || S.readOnly) return Promise.resolve(true);
+    return Promise.all(fotos.map(function (f) {
+      return enqueue(levId + '_' + f.id, function () { return S.db.doc('fotos/' + levId + '_' + f.id).set({ levId: levId, nombre: f.nombre, dataUrl: f.dataUrl }); });
+    })).then(function () { return true; }, function () { App.toast('No se pudieron guardar las fotos en la nube.', 'error'); return false; });
+  };
+  App.cargarFotos = function (levId) {
+    if (S.fotos[levId] !== undefined) return;
+    S.fotos[levId] = [];
+    if (!S.db) return;
+    S.db.collection('fotos').where('levId', '==', levId).get().then(function (snap) {
+      S.fotos[levId] = snap.docs.map(function (d) { var x = d.data(); return { id: d.id.slice(levId.length + 1), nombre: x.nombre, dataUrl: x.dataUrl }; });
+      App._fotoIds[levId] = snap.docs.map(function (d) { return d.id; });
+      App.ui.render();
+    }).catch(function () { });
+  };
+
+
+  /* ------------------------------------------------------------------- voz: dictado y audio */
+  /* El texto sale de la capacidad "dictation" de Claude o, fuera de Claude, del reconocimiento de voz del navegador.
+     El audio se graba aparte con MediaRecorder y se guarda como adjunto del levantamiento. */
+  var MAX_AUDIO_MS = 3 * 60000, MAX_AUDIOS = 3;
+  var V = App.voz = { activo: false, parcial: '', estado: 'idle', dict: null, rec: null, mr: null, stream: null, chunks: [], t0: 0, timer: null, tick: null, conTexto: false, conAudio: false };
+  App.cap('dictation').then(function (d) { V.dict = d; if (d) { escucharDict(d); } App.ui.renderVoz && App.ui.renderVoz(); });
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  V.disponible = function () { return !!(V.dict || SR || (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder)); };
+
+  function agregarTexto(t) {
+    t = String(t || '').trim(); if (!t) return;
+    var ta = document.querySelector('#form-nuevo textarea[name="notas"]'); if (!ta) return;
+    var v = ta.value.replace(/\s+$/, '');
+    t = t.charAt(0).toUpperCase() + t.slice(1);
+    ta.value = v ? v + (/[.!?:]$/.test(v) ? ' ' : '. ') + t : t;
+    ta.scrollTop = ta.scrollHeight;
+  }
+  function escucharDict(d) {
+    d.onPartial(function (x) { if (!V.activo) return; V.parcial = (x && x.text) || ''; App.ui.renderVozParcial(); });
+    d.onFinal(function (x) { V.parcial = ''; agregarTexto(x && x.text); App.ui.renderVozParcial(); });
+    d.onState(function (x) {
+      V.estado = (x && x.state) || 'idle';
+      if (V.estado === 'idle' && V.activo && x && x.reason && x.reason !== 'stopped') V.detener();
+    });
+  }
+  function iniciarSR() {
+    var r = new SR(); r.lang = 'es-MX'; r.continuous = true; r.interimResults = true;
+    r.onresult = function (ev) {
+      var parcial = '';
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) agregarTexto(ev.results[i][0].transcript); else parcial += ev.results[i][0].transcript;
+      }
+      V.parcial = parcial; App.ui.renderVozParcial();
+    };
+    r.onerror = function (e) { if (e.error === 'not-allowed') App.toast('No hay permiso para usar el micrófono. Puedes seguir escribiendo las notas.', 'error'); };
+    r.onend = function () { if (V.activo && V.rec === r) { try { r.start(); } catch (e) { } } };
+    r.start(); V.rec = r;
+  }
+  function mimeAudio() {
+    var ops = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    for (var i = 0; i < ops.length; i++) { if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(ops[i])) return ops[i]; }
+    return '';
+  }
+  function iniciarAudio() {
+    return navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      if (!V.activo) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      var mime = mimeAudio(), o = { audioBitsPerSecond: 24000 }; if (mime) o.mimeType = mime;
+      var mr = new MediaRecorder(stream, o);
+      V.stream = stream; V.mr = mr; V.chunks = [];
+      mr.ondataavailable = function (e) { if (e.data && e.data.size) V.chunks.push(e.data); };
+      mr.onstop = function () {
+        var ms = Date.now() - V.t0, blob = new Blob(V.chunks, { type: mr.mimeType || mime || 'audio/webm' });
+        V.chunks = []; if (V.stream) { V.stream.getTracks().forEach(function (t) { t.stop(); }); V.stream = null; }
+        V.mr = null;
+        if (!blob.size || ms < 800) return;
+        var fr = new FileReader();
+        fr.onload = function () {
+          S.draft = S.draft || { fotos: [], pdfs: [], audios: [] }; S.draft.audios = S.draft.audios || [];
+          var n = S.draft.audios.length + 1;
+          S.draft.audios.push({ id: 'a' + Date.now().toString(36), nombre: 'Nota de voz ' + n, seg: Math.round(ms / 1000), mime: blob.type, dataUrl: fr.result });
+          App.ui.renderDraftAdj();
+        };
+        fr.readAsDataURL(blob);
+      };
+      mr.start(1000);
+      V.conAudio = true;
+    });
+  }
+
+  /* Debe llamarse directo desde el clic: dictation.start() no admite nada esperado antes. */
+  V.iniciar = function () {
+    if (V.activo) return;
+    var nA = ((S.draft && S.draft.audios) || []).length;
+    V.activo = true; V.parcial = ''; V.t0 = Date.now(); V.conTexto = false; V.conAudio = false;
+    if (V.dict) {
+      V.conTexto = true;
+      var pd; try { pd = V.dict.start(); } catch (e) { pd = Promise.reject(e); }
+      Promise.resolve(pd).catch(function (e) {
+        V.conTexto = false;
+        var c = (e && (e.code || e.message)) || '';
+        App.toast(/not_granted/.test(c) ? 'Sin permiso para dictar. Puedes seguir escribiendo las notas.' : 'No se pudo iniciar el dictado.', 'error');
+        if (!V.mr) V.detener();
+      });
+    } else if (SR) {
+      try { iniciarSR(); V.conTexto = true; } catch (e) { V.conTexto = false; }
+    }
+    var puedeAudio = nA < MAX_AUDIOS && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+    if (!V.conTexto && !puedeAudio) { V.activo = false; App.toast(nA >= MAX_AUDIOS ? 'Ya hay ' + MAX_AUDIOS + ' notas de voz en este levantamiento.' : 'Este navegador no permite grabar voz. Usa Chrome o Edge.', 'error'); return; }
+    if (puedeAudio) {
+      iniciarAudio().catch(function () {
+        App.toast(V.conTexto ? 'El audio no se puede grabar aquí; solo se guarda el texto dictado.' : 'No hay acceso al micrófono. Puedes seguir escribiendo las notas.', 'error');
+        if (!V.conTexto) V.detener();
+      });
+    } else if (nA >= MAX_AUDIOS) App.toast('Ya hay ' + MAX_AUDIOS + ' notas de voz; esta vez solo se guarda el texto.');
+    V.timer = setTimeout(function () { App.toast('Se alcanzó el máximo de 3 minutos por nota de voz.'); V.detener(); }, MAX_AUDIO_MS);
+    V.tick = setInterval(function () { App.ui.renderVoz(); }, 1000);
+    App.ui.renderVoz();
+  };
+  V.detener = function () {
+    if (!V.activo) return;
+    V.activo = false; clearTimeout(V.timer); clearInterval(V.tick);
+    if (V.dict) { Promise.resolve().then(function () { return V.dict.stop(); }).catch(function () { }); }
+    if (V.rec) { var r = V.rec; V.rec = null; try { r.stop(); } catch (e) { } }
+    if (V.mr && V.mr.state !== 'inactive') { try { V.mr.stop(); } catch (e) { } }
+    else if (V.stream) { V.stream.getTracks().forEach(function (t) { t.stop(); }); V.stream = null; }
+    if (V.parcial) { agregarTexto(V.parcial); V.parcial = ''; }
+    App.ui.renderVoz(); App.ui.renderVozParcial();
+  };
+
+  /* Audios guardados: misma mecánica que las fotos, colección "audios". */
+  App._audioIds = {};
+  App.guardarAudios = function (levId, audios) {
+    audios = audios || [];
+    S.audios = S.audios || {}; S.audios[levId] = audios.slice();
+    App._audioIds[levId] = audios.map(function (a) { return levId + '_' + a.id; });
+    if (!S.db || S.readOnly || !audios.length) return Promise.resolve(true);
+    return Promise.all(audios.map(function (a) {
+      return enqueue(levId + '_' + a.id, function () { return S.db.doc('audios/' + levId + '_' + a.id).set({ levId: levId, nombre: a.nombre, seg: a.seg, mime: a.mime, dataUrl: a.dataUrl }); });
+    })).then(function () { return true; }, function () { App.toast('No se pudieron guardar las notas de voz en la nube.', 'error'); return false; });
+  };
+  App.cargarAudios = function (levId) {
+    S.audios = S.audios || {};
+    if (S.audios[levId] !== undefined) return;
+    S.audios[levId] = [];
+    if (!S.db) return;
+    S.db.collection('audios').where('levId', '==', levId).get().then(function (snap) {
+      S.audios[levId] = snap.docs.map(function (d) { var x = d.data(); return { id: d.id.slice(levId.length + 1), nombre: x.nombre, seg: x.seg, mime: x.mime, dataUrl: x.dataUrl }; });
+      App._audioIds[levId] = snap.docs.map(function (d) { return d.id; });
+      App.ui.render();
+    }).catch(function () { });
+  };
+
+  /* ---------------------------------------------------------------------- datos de ejemplo */
+  App.buildSeeds = function (cfg, tnow) {
+    var H = 3600000, DAY = 24 * H;
+    var ap = { rol: 'aplicaciones' }, ctl = { rol: 'controles' }, aut = { rol: 'automatizacion' }, pro = { rol: 'proyectos' }, ger = { rol: 'gerencia' };
+    var out = [], n = 0, folios = [];
+    function crear(input, t0, procesar) {
+      n++;
+      var id = 'ej-' + String(n).padStart(4, '0');
+      input.numero = 'LEV-' + String(n).padStart(4, '0');
+      var lev = E.crearLevantamiento(input, ap, t0, id);
+      if (procesar !== false) E.procesar(lev, E.heuristicRaw(lev), 'reglas', cfg, ap, t0 + 15 * 60000);
+      out.push(lev); return lev;
+    }
+    function resolver(lev, resp, t) { E.faltantesAbiertos(lev).forEach(function (s) { E.resolverSupuesto(lev, s.id, resp[s.seccion] || resp.def, ap, t); }); }
+    function mat(lev, codigo) { return lev.partidas.materiales.filter(function (m) { return m.codigo === codigo; })[0]; }
+    var RESP = { def: 'Confirmado por el cliente por correo', controles: 'Nivel de desempeño PL d, según evaluación de riesgos del cliente', automatizacion: 'Se recibieron 20 muestras buenas y 20 malas' };
+
+    var t0 = tnow - 9 * DAY;
+    var A = crear({ cliente: 'Plásticos Norte (ejemplo)', planta: 'Monterrey, N.L.', contacto: 'compras@plasticosnorte.example', titulo: 'Banda de inspección con visión', ubicacion: 'foraneo',
+      notas: 'Banda de 6 metros para inspección de envases con cámara de visión que rechaza producto defectuoso con 2 cilindros neumáticos. Se necesitan 4 sensores de presencia, pantalla HMI de 7 pulgadas, paro de emergencia y guarda perimetral de 8 metros. Alimentación 220 V trifásica, PLC Siemens por estándar de planta. Producción de 40 piezas por minuto. Planos del área en PDF. Paro de planta programado la semana del 14.',
+      adjuntos: [{ id: 'p1', tipo: 'pdf', nombre: 'Requerimiento cliente.pdf', tam: 184000 }] }, t0);
+    E.confirmarSeccion(A, 'controles', ctl, t0 + 26 * H);
+    E.editarPartida(A, 'materiales', mat(A, 'AUT-SEN-FOT').id, { cantidad: 4 }, cfg, aut, t0 + 28 * H);
+    E.confirmarSeccion(A, 'automatizacion', aut, t0 + 29 * H); E.confirmarSeccion(A, 'mecanica', aut, t0 + 29 * H + 600000);
+    E.confirmarSeccion(A, 'proyectos', pro, t0 + 30 * H);
+    resolver(A, RESP, t0 + 31 * H);
+    E.confirmarFinal(A, ger, t0 + 33 * H);
+    E.generarCotizacion(A, cfg, null, folios, ap, t0 + 34 * H); folios.push(A.cotizacion.folio);
+    E.marcarEnviada(A, { para: 'compras@plasticosnorte.example', asunto: 'Propuesta ' + A.cotizacion.folio }, ap, t0 + 49 * H);
+
+    t0 = tnow - 6 * DAY;
+    var B = crear({ cliente: 'Bebidas del Centro (ejemplo)', planta: 'Querétaro, Qro.', contacto: 'ingenieria@bebidascentro.example', titulo: 'Estación de paletizado con robot', ubicacion: 'foraneo',
+      notas: 'Estación de paletizado con robot para cajas de 8 kg que llegan por un transportador de 5 metros. Se requiere pantalla HMI de 10 pulgadas, cortina de luz en el acceso de tarimas, guarda perimetral de 14 metros y comunicación Profinet con el sistema MES de planta. Alimentación 440 V, PLC Allen Bradley según estándar. Capacidad de 12 cajas por minuto. Ventana de instalación en el paro de diciembre. Se incluye plano de layout.', adjuntos: [] }, t0);
+    E.confirmarSeccion(B, 'controles', ctl, t0 + 12 * H);
+    E.confirmarSeccion(B, 'automatizacion', aut, t0 + 13 * H); E.confirmarSeccion(B, 'mecanica', aut, t0 + 13 * H + 600000);
+    E.editarPartida(B, 'personal', B.partidas.personal[0].id, { dias: B.partidas.personal[0].dias + 1 }, cfg, pro, t0 + 14 * H);
+    E.confirmarSeccion(B, 'proyectos', pro, t0 + 15 * H);
+    resolver(B, RESP, t0 + 16 * H);
+    E.confirmarFinal(B, ger, t0 + 18 * H);
+    E.generarCotizacion(B, cfg, null, folios, ap, t0 + 19 * H); folios.push(B.cotizacion.folio);
+    E.marcarEnviada(B, { para: 'ingenieria@bebidascentro.example', asunto: 'Propuesta ' + B.cotizacion.folio }, ap, t0 + 30 * H);
+
+    t0 = tnow - 3 * DAY;
+    var C = crear({ cliente: 'Lácteos Sierra (ejemplo)', planta: 'León, Gto.', contacto: '', titulo: 'Retrofit de PLC en dosificadora', ubicacion: 'foraneo',
+      notas: 'Retrofit del PLC obsoleto de una dosificadora con báscula. Se reemplaza el control por uno nuevo, se conservan los motores con variadores existentes y la pantalla se cambia por una HMI de 7 pulgadas. Se requiere comunicación Modbus con el sistema de la planta. Trabajo durante paro de fin de semana.', adjuntos: [] }, t0);
+    E.confirmarSeccion(C, 'controles', ctl, t0 + 4 * H);
+
+    t0 = tnow - 1 * DAY - 6 * H;
+    var Dd = crear({ cliente: 'Autopartes Delta (ejemplo)', planta: 'Puebla, Pue.', contacto: '', titulo: 'Mesa de ensamble con cilindros y sensores', ubicacion: 'foraneo',
+      notas: 'Mesa de ensamble en acero inoxidable con 6 cilindros neumáticos y 8 sensores de presencia para ensamblar un soporte. Paro de emergencia, pantalla HMI de 7 pulgadas y torre de luces. Alimentación 220 V monofásica, marca Omron. 15 piezas por minuto. Layout en croquis adjunto.', adjuntos: [] }, t0);
+    E.confirmarSeccion(Dd, 'controles', ctl, t0 + 3 * H); E.confirmarSeccion(Dd, 'automatizacion', aut, t0 + 4 * H);
+    E.confirmarSeccion(Dd, 'mecanica', aut, t0 + 4 * H + 600000); E.confirmarSeccion(Dd, 'proyectos', pro, t0 + 5 * H);
+
+    t0 = tnow - 4 * H;
+    crear({ cliente: 'Química Andina (ejemplo)', planta: 'Toluca, Méx.', contacto: '', titulo: 'Transportador con báscula de dosificación', ubicacion: 'foraneo',
+      notas: 'Transportador de rodillos de 3 metros con una báscula de pesaje para dosificar sacos de 25 kg. Dos variadores de 3 HP y pantalla HMI de 10 pulgadas. Voltaje 440 V.', adjuntos: [] }, t0);
+
+    t0 = tnow - 30 * 60000;
+    crear({ cliente: 'Etiquetas del Valle (ejemplo)', planta: 'Tlalnepantla, Méx.', contacto: '', titulo: 'Máquina etiquetadora de botellas', ubicacion: 'local',
+      notas: 'El cliente pide automatizar una máquina etiquetadora de botellas. Hoy opera manual con pedal. Quiere que etiquete en automático con sensor de botella y que cuente piezas en pantalla.', adjuntos: [] }, t0, false);
+    sortLevsOut(out);
+    return out;
+  };
+  function sortLevsOut(a) { a.sort(function (x, y) { return String(y.creadoEn).localeCompare(String(x.creadoEn)); }); }
+
+  App.cargarEjemplos = function () {
+    if (S.seeding) return Promise.resolve();
+    var puede = E.puede(S.role, 'config');
+    if (!puede.ok && S.levs.length) { App.toast(puede.msg, 'error'); return Promise.resolve(); }
+    S.seeding = true;
+    var ids = {}; S.levs.forEach(function (l) { ids[l.id] = 1; });
+    var seeds = App.buildSeeds(S.cfg, now()).filter(function (l) { return !ids[l.id]; });
+    S.levs = S.levs.concat(seeds); sortLevs(); App.ui.render();
+    if (!S.db || S.readOnly) { S.seeding = false; return Promise.resolve(); }
+    var p = Promise.resolve();
+    seeds.forEach(function (l) { p = p.then(function () { return S.db.doc('levantamientos/' + l.id).set(l); }); });
+    return p.then(function () { return S.db.doc('config/main').set(Object.assign({}, S.cfg, { seeded: true })); })
+      .catch(function () { App.toast('No se pudieron guardar los datos de ejemplo en la nube.', 'error'); })
+      .then(function () { S.seeding = false; S.cfgExists = true; });
+  };
+
+  /* --------------------------------------------------------------------------- arranque */
+  function cargarMemoria() {
+    if (S.levs.length) return;
+    S.levs = App.buildSeeds(S.cfg, now()); sortLevs(); S.cargando = false; App.ui.render();
+  }
+  App.boot = function () {
+    var timerMem = setTimeout(function () { if (S.cargando) { cargarMemoria(); } }, 1600);
+    App.cap('user').then(function (u) {
+      if (!u || !u.can) return;
+      return Promise.resolve(u.can('data.write')).then(function (c) { if (c === false) { S.readOnly = true; App.ui.render(); } }).catch(function () { });
+    });
+    App.cap('db').then(function (db) {
+      if (!db) { clearTimeout(timerMem); S.storage = 'memoria'; cargarMemoria(); return; }
+      S.db = db; S.storage = 'conectando';
+      var gotL = false, gotC = false;
+      var timer = setTimeout(function () {
+        if (!(gotL && gotC)) { S.storage = 'sin-conexion'; cargarMemoria(); App.ui.render(); }
+      }, 10000);
+      var revisar = function () {
+        if (!(gotL && gotC)) return;
+        clearTimeout(timer); clearTimeout(timerMem); S.storage = 'nube'; S.cargando = false;
+        if (!S.levs.length && !S.cfgExists) {
+          if (S.readOnly) cargarMemoria(); else App.cargarEjemplos();
+        }
+        App.ui.render();
+      };
+      db.collection('levantamientos').onSnapshot(function (snap) {
+        var def = !snap.metadata.fromCache;
+        if (!snap.empty || def) {
+          S.levs = snap.docs.map(function (d) { return Object.assign({}, d.data(), { id: d.id }); }); sortLevs(); S.cargando = false;
+        }
+        if (def) gotL = true;
+        revisar(); App.ui.render();
+      }, function () { S.storage = 'sin-conexion'; cargarMemoria(); App.ui.render(); });
+      db.doc('config/main').onSnapshot(function (snap) {
+        if (snap.exists) { S.cfg = mergeCfg(snap.data()); S.cfgExists = true; }
+        if (!snap.metadata.fromCache) gotC = true;
+        revisar(); App.ui.render();
+      }, function () { });
+    });
+  };
+
+  /* --------------------------------------------------------------------------------- IA */
+  function dataUrlToBlob(u) {
+    var p = u.split(','), mime = (p[0].match(/:(.*?);/) || [])[1] || 'image/jpeg', bin = atob(p[1]), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+  App.generarPropuesta = function (levId) {
+    if (S.busy[levId]) return Promise.resolve();
+    var base = S.levs.find(function (l) { return l.id === levId; }); if (!base) return Promise.resolve();
+    var pr = E.puede(S.role, 'procesar'); if (!pr.ok) { App.toast(pr.msg, 'error'); return Promise.resolve(); }
+    S.busy[levId] = 'Analizando el levantamiento…'; App.ui.render();
+    var lev = E.clone(base), raw = null, motor = 'reglas', aviso = '';
+    return App.cap('sample').then(function (sample) {
+      if (!sample) return null;
+      var opts = { modelTier: 'default', cache: false };
+      var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
+      return lim.then(function (l) {
+        var fotos = (S.fotos[levId] || []).slice(0, 3);
+        if (l && l.images && fotos.length) opts.images = fotos.map(function (f) { return dataUrlToBlob(f.dataUrl); });
+        return sample.json(E.promptFor(lev, S.cfg), opts);
+      }).then(function (res) {
+        if (typeof res === 'string') res = JSON.parse(res.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, ''));
+        var r = E.validarRaw(res);
+        var mov = r.materiales.some(function (m) { return /^(MEC-BAN|MEC-ROD|AUT-ROB|AUT-CIL|CTL-SRV|CTL-VFD)/.test(m.codigo); });
+        E.faltantesGenerales(lev, mov).forEach(function (f) { r.supuestos.push(f); });
+        raw = r; motor = 'ia';
+      }).catch(function (e) { aviso = 'La IA no respondió o devolvió un formato inesperado' + (e && e.message ? ' (' + e.message + ')' : '') + '. Se usó el motor de reglas.'; raw = null; });
+    }).then(function () {
+      if (!raw) raw = E.heuristicRaw(lev);
+      raw.tags = E.detectTags(lev);
+      E.procesar(lev, raw, motor, S.cfg, { rol: S.role }, now());
+      return App.persistLev(lev);
+    }).then(function () {
+      App.toast('Propuesta generada con ' + (motor === 'ia' ? 'IA' : 'el motor de reglas') + '. ' + (aviso || 'Ahora la revisa ingeniería.'), aviso ? '' : 'ok');
+      S.tab = 'explicacion';
+    }).catch(function (e) { App.toast(e.message || 'No se pudo generar la propuesta.', 'error'); })
+      .then(function () { delete S.busy[levId]; App.ui.render(); });
+  };
+
+  function contextoLev(lev) {
+    var T = E.totales(lev);
+    return JSON.stringify({
+      cliente: lev.cliente, proyecto: lev.titulo, estado: lev.estado, resumen: lev.resumen, disciplinas: lev.disciplinas,
+      materiales: lev.partidas.materiales.map(function (m) { return { codigo: m.codigo, descripcion: m.descripcion, cantidad: m.cantidad, unidad: m.unidad, importe: E.round2(m.cantidad * m.precio), confirmada: m.confirmada }; }),
+      horas: lev.partidas.horas.map(function (h) { return { rol: h.rol, concepto: h.concepto, horas: h.horas }; }),
+      personal: lev.partidas.personal, supuestos: lev.supuestos.map(function (s) { return { tipo: s.tipo, estado: s.estado, texto: s.texto, resolucion: s.resolucion }; }), totales: T
+    });
+  }
+  App.respuestaLocal = function (q, lev) {
+    var t = E.norm(q), T = E.totales(lev);
+    if (/falt|dato|pendient|bloque/.test(t)) {
+      var f = E.faltantesAbiertos(lev);
+      return f.length ? 'Faltan ' + f.length + ' dato(s) por resolver antes de la confirmación final:\n' + f.map(function (s) { return '- ' + s.texto; }).join('\n') : 'No hay datos faltantes abiertos.';
+    }
+    if (/costo|impacto|caro|import|precio|cuanto/.test(t)) {
+      var top = lev.partidas.materiales.map(function (m) { return { d: m.descripcion, i: m.cantidad * m.precio }; }).sort(function (a, b) { return b.i - a.i; }).slice(0, 5);
+      return 'Total actual: ' + E.money(T.total) + ' (materiales ' + E.money(T.materiales) + ', horas ' + E.money(T.horas) + ', viáticos ' + E.money(T.viaticos) + ').\nPartidas de material con más peso:\n' + top.map(function (x) { return '- ' + x.d + ': ' + E.money(x.i); }).join('\n');
+    }
+    var disc = /control/.test(t) ? 'controles' : /automat/.test(t) ? 'automatizacion' : /mecan/.test(t) ? 'mecanica' : null;
+    if (disc) return D.SECCIONES[disc].label + ': ' + lev.disciplinas[disc].explicacion;
+    if (/explica|alcance|resumen/.test(t)) return lev.resumen;
+    return 'Sin conexión a la IA en este momento. Puedo responder sobre datos faltantes, costos con más peso y el alcance de controles, automatización o mecánica.';
+  };
+  App.preguntarAsistente = function (levId, q) {
+    var lev = S.levs.find(function (l) { return l.id === levId; }); if (!lev || !lev.procesado) return Promise.resolve();
+    var h = S.chat[levId] = S.chat[levId] || []; h.push({ r: 'u', t: q }); var resp = { r: 'a', t: '…' }; h.push(resp); App.ui.render();
+    return App.cap('sample').then(function (sample) {
+      if (!sample) { resp.t = App.respuestaLocal(q, lev); return; }
+      var msgs = [{ role: 'user', content: 'Eres el asistente de ingeniería de Solmei. Responde en español claro y breve, sin guiones largos. Usa SOLO estos datos del levantamiento y estos criterios técnicos; si no está ahí, dilo. No propongas cambios como hechos: solo consulta.\nDATOS: ' + contextoLev(lev) + '\nCRITERIOS: ' + JSON.stringify(D.CRITERIOS) + '\nPREGUNTA: ' + q }];
+      return sample(msgs, { cache: false, onText: function (x) { resp.t = x.text; App.ui.renderChat(); } }).then(function (r) { if (r && r.text) resp.t = r.text; });
+    }).catch(function () { resp.t = App.respuestaLocal(q, lev); }).then(function () { App.ui.render(); });
+  };
+  App.buscarComun = function (q) {
+    var t = E.norm(q).trim(); if (!t) return { cat: D.CATALOGO.slice(0, 12), crit: D.CRITERIOS };
+    var palabras = t.split(/\s+/);
+    var okf = function (s) { var n = E.norm(s); return palabras.every(function (p) { return n.indexOf(p) >= 0; }); };
+    return { cat: D.CATALOGO.filter(function (c) { return okf(c.codigo + ' ' + c.descripcion + ' ' + c.disciplina); }), crit: D.CRITERIOS.filter(function (c) { return okf(c.titulo + ' ' + c.texto + ' ' + c.disciplina); }) };
+  };
+  App.preguntarComun = function (q) {
+    var r = App.buscarComun(q); S.comunResp = { q: q, t: '…' }; App.ui.render();
+    return App.cap('sample').then(function (sample) {
+      if (!sample) { S.comunResp.t = r.crit.length || r.cat.length ? 'Sin conexión a la IA. Resultados encontrados: ' + r.crit.length + ' criterio(s) y ' + r.cat.length + ' partida(s) del catálogo, abajo.' : 'No encontré nada en la común de ingeniería para esa consulta.'; return; }
+      var ctx = { criterios: D.CRITERIOS, catalogo: (r.cat.length ? r.cat : D.CATALOGO).slice(0, 40).map(function (c) { return { codigo: c.codigo, descripcion: c.descripcion, unidad: c.unidad, precio: E.catalogoMap(S.cfg)[c.codigo].precio }; }), tarifas: S.cfg.tarifas };
+      return sample([{ role: 'user', content: 'Responde en español claro y breve, sin guiones largos, usando SOLO esta información de la común de ingeniería de Solmei. Si no está, di que no está.\nINFORMACIÓN: ' + JSON.stringify(ctx) + '\nPREGUNTA: ' + q }], { cache: false }).then(function (x) { S.comunResp.t = (x && x.text) || 'Sin respuesta.'; });
+    }).catch(function () { S.comunResp.t = 'No se pudo consultar a la IA. Revisa los resultados de búsqueda.'; }).then(function () { App.ui.render(); });
+  };
+
+  /* ---------------------------------------------------------------------- descargas y copia */
+  App.saveFile = function (filename, data) {
+    return App.cap('downloads').then(function (dl) {
+      if (!dl) return { ok: false, reason: 'no_disponible' };
+      return dl.save({ filename: filename, data: data }).then(function () { return { ok: true }; }, function (e) { return { ok: false, reason: (e && e.code) || 'error' }; });
+    });
+  };
+  App.copyText = function (text) {
+    return new Promise(function (res) {
+      var fin = function (ok) { res(ok); };
+      try { navigator.clipboard.writeText(text).then(function () { fin(true); }, function () { fin(false); }); } catch (e) { fin(false); }
+    });
+  };
+  App.reducirFoto = function (file) {
+    return createImageBitmap(file).then(function (bmp) {
+      var k = Math.min(1, 720 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      var q = 0.62, u = c.toDataURL('image/jpeg', q);
+      while (u.length > 170000 && q > 0.3) { q -= 0.1; u = c.toDataURL('image/jpeg', q); }
+      return u;
+    });
+  };
+})();
