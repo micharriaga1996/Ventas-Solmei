@@ -394,36 +394,82 @@
     });
     return pdfLib;
   }
-  /* Devuelve { texto, paginas, escaneado, imagenes }. Si casi no hay texto (PDF escaneado), dibuja las primeras páginas como imágenes. */
+  /* Lee un PDF del cliente. Devuelve { texto, paginas, imagenes:[{pag, dataUrl}] }.
+     - texto: el texto de todas las hojas, sin los renglones que se repiten en casi todas (encabezados del formato).
+     - imagenes: hojas que traen el contenido como imagen (poco texto y no están en blanco), dibujadas para que la IA las lea. */
   App.leerPdf = function (file, maxImgs) {
+    var lib;
     return Promise.all([cargarPdfJs(), file.arrayBuffer()]).then(function (r) {
-      return r[0].getDocument({ data: new Uint8Array(r[1]), isEvalSupported: false }).promise;
+      lib = r[0];
+      return lib.getDocument({ data: new Uint8Array(r[1]), isEvalSupported: false }).promise;
     }).then(function (doc) {
-      var n = Math.min(doc.numPages, 40), partes = [], i = 1;
-      function sig() {
+      var n = Math.min(doc.numPages, 40), hojas = [], i = 1;
+      function leer() {
         if (i > n) return Promise.resolve();
         var k = i++;
-        return doc.getPage(k).then(function (pg) { return pg.getTextContent(); }).then(function (tc) {
-          partes.push(tc.items.map(function (it) { return (it.str || '') + (it.hasEOL ? '\n' : ' '); }).join('').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim());
-        }).then(sig);
+        return doc.getPage(k).then(function (pg) {
+          return pg.getTextContent().then(function (tc) {
+            var txt = tc.items.map(function (it) { return (it.str || '') + (it.hasEOL ? '\n' : ' '); }).join('');
+            hojas.push({ pag: k, pg: pg, lineas: txt.split('\n').map(function (l) { return l.replace(/\s+/g, ' ').trim(); }).filter(Boolean) });
+          });
+        }).then(leer);
       }
-      return sig().then(function () {
-        var texto = partes.filter(Boolean).join('\n\n'), util = texto.replace(/\s/g, '').length;
-        var out = { texto: texto, paginas: doc.numPages, escaneado: util < 60 * Math.min(n, 3), imagenes: [] };
-        if (!out.escaneado || !maxImgs) return out;
-        var j = 1, m = Math.min(doc.numPages, maxImgs);
-        function img() {
-          if (j > m) return Promise.resolve(out);
-          return doc.getPage(j++).then(function (pg) {
-            var v0 = pg.getViewport({ scale: 1 }), esc = Math.min(2, 1200 / v0.width), v = pg.getViewport({ scale: esc });
-            var cv = document.createElement('canvas'); cv.width = Math.round(v.width); cv.height = Math.round(v.height);
-            var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
-            return pg.render({ canvasContext: cx, viewport: v }).promise.then(function () { out.imagenes.push(cv.toDataURL('image/jpeg', 0.72)); });
-          }).then(img);
+      return leer().then(function () {
+        /* renglones repetidos en la mitad o más de las hojas = encabezado o pie del formato */
+        var cuenta = {};
+        hojas.forEach(function (h) { var vistos = {}; h.lineas.forEach(function (l) { if (!vistos[l]) { vistos[l] = 1; cuenta[l] = (cuenta[l] || 0) + 1; } }); });
+        var rep = function (l) { return hojas.length >= 3 && cuenta[l] >= Math.max(2, Math.ceil(hojas.length / 2)); };
+        hojas.forEach(function (h) { h.limpio = h.lineas.filter(function (l) { return !rep(l) && !/^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|of|\/)\s*\d+)?$/i.test(l); }); h.chars = h.limpio.join('').length; });
+        var out = { paginas: doc.numPages, texto: hojas.filter(function (h) { return h.limpio.length; }).map(function (h) { return h.limpio.join('\n'); }).join('\n\n'), imagenes: [] };
+        if (!maxImgs) return out;
+        var cand = hojas.filter(function (h) { return h.chars < 400; });
+        function dibujar(pg, ancho) {
+          var v0 = pg.getViewport({ scale: 1 }), v = pg.getViewport({ scale: ancho / v0.width });
+          var cv = document.createElement('canvas'); cv.width = Math.round(v.width); cv.height = Math.round(v.height);
+          var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+          return pg.render({ canvasContext: cx, viewport: v }).promise.then(function () { return cv; });
         }
-        return img();
+        /* ¿la hoja tiene contenido debajo del encabezado? (fracción de pixeles no blancos) */
+        function conContenido(cv) {
+          var cx = cv.getContext('2d'), y0 = Math.round(cv.height * 0.16), h = cv.height - y0;
+          var d = cx.getImageData(0, y0, cv.width, h).data, oscuros = 0;
+          for (var j = 0; j < d.length; j += 16) if (d[j] < 200 || d[j + 1] < 200 || d[j + 2] < 200) oscuros++;
+          return oscuros / (d.length / 16) > 0.004;
+        }
+        var j = 0;
+        function sig() {
+          if (j >= cand.length || out.imagenes.length >= maxImgs) return Promise.resolve(out);
+          var h = cand[j++];
+          return dibujar(h.pg, 160).then(function (mini) {
+            if (!conContenido(mini)) return;
+            return dibujar(h.pg, 1500).then(function (cv) { out.imagenes.push({ pag: h.pag, dataUrl: cv.toDataURL('image/jpeg', 0.8) }); });
+          }).then(sig);
+        }
+        return sig();
       });
     });
+  };
+  /* Resumen con IA de lo que sirve para cotizar. Devuelve el texto o null si no hay IA en esta vista. */
+  App.resumirPdf = function (nombre, lectura) {
+    return App.cap('sample').then(function (sample) {
+      if (!sample) return null;
+      var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
+      return lim.then(function (l) {
+        var opts = { modelTier: 'default' }, imgs = lectura.imagenes;
+        if (imgs.length && l && l.images) opts.images = imgs.map(function (x) { return dataUrlToBlob(x.dataUrl); });
+        else if (!lectura.texto.trim()) return null;
+        var prompt = [
+          'Eres ingeniero de aplicaciones de Solmei, empresa mexicana de automatización industrial. Te paso el texto y, si las hay, las imágenes de las hojas de un PDF de requerimiento de un cliente ("' + nombre + '"). Cada cliente usa un formato distinto.',
+          'Extrae SOLO lo que sirve para cotizar. Usa los títulos que traiga el documento cuando existan (por ejemplo Objetivo, Alcance, Descripción del servicio, Materiales requeridos, Cantidades, Especificaciones técnicas, Secuencia de operación, Seguridad, Entregables, Fechas, Información requerida en la cotización).',
+          'Copia completas las listas de materiales o servicios con su cantidad y descripción, y los datos técnicos con sus números y unidades (presiones, voltajes, medidas, tiempos, marcas, modelos).',
+          'En la primera línea pon, si aparecen: solicitante, empresa, fecha requerida de la cotización y si requiere levantamiento.',
+          'Omite logos, encabezados repetidos, números de formato o revisión, instrucciones para llenar el formulario, casillas vacías y textos legales genéricos. No inventes datos ni agregues opiniones.',
+          'Responde en español, en texto plano: títulos en MAYÚSCULAS y viñetas con "- ". Máximo 7000 caracteres.',
+          '', 'TEXTO DEL PDF:', lectura.texto.slice(0, 20000) || '(sin texto: todo viene en las imágenes)'
+        ].join('\n');
+        return sample(prompt, opts).then(function (r) { var t = String((r && r.text) || '').trim(); return t || null; });
+      });
+    }).catch(function () { return null; });
   };
 
   /* ---------------------------------------------------------------------- datos de ejemplo */

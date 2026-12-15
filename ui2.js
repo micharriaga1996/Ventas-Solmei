@@ -461,20 +461,25 @@
         if (S.draft.pdfs.length >= 5) return App.toast('Máximo 5 PDF por levantamiento.', 'error');
         var pdf = { id: nid(), nombre: f.name, tam: f.size, estado: 'leyendo' }; S.draft.pdfs.push(pdf);
         var pinta = function () { var b = App.$('#draft-adj'); if (b) b.innerHTML = ui.draftAdjHtml(); };
-        App.leerPdf(f, Math.max(0, App.MAX_FOTOS_IA - S.draft.fotos.length)).then(function (r) {
+        var poner = function (txt) { var ta = App.$('textarea[name=pdfTexto]'); if (ta) ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + txt; };
+        App.leerPdf(f, 8).then(function (r) {
           if (S.draft.pdfs.indexOf(pdf) < 0) return;
-          pdf.paginas = r.paginas;
-          if (!r.escaneado) {
-            var ta = App.$('textarea[name=pdfTexto]');
-            if (ta) ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + '--- ' + f.name + ' ---\n' + r.texto;
-            pdf.estado = 'texto'; pdf.chars = r.texto.length;
-            App.toast('Se leyó el texto de ' + f.name + ' (' + r.paginas + ' pág.). Quedó en el campo del requerimiento; revísalo o recórtalo si quieres.', 'ok');
-          } else {
-            r.imagenes.forEach(function (u, i) { if (S.draft.fotos.length < App.MAX_FOTOS_IA) S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + (i + 1) + '.jpg', dataUrl: u, dePdf: true }); });
-            pdf.estado = 'escaneado'; pdf.imgs = r.imagenes.length;
-            App.toast(f.name + ' es escaneado (sin texto). ' + (r.imagenes.length ? 'Se agregaron ' + r.imagenes.length + ' página(s) como fotos para que la IA las vea.' : 'Ya no hay lugar para fotos: pega el texto importante a mano.'), '');
-          }
-          pinta();
+          pdf.paginas = r.paginas; pdf.estado = 'resumiendo'; pinta();
+          return App.resumirPdf(f.name, r).then(function (res) {
+            if (S.draft.pdfs.indexOf(pdf) < 0) return;
+            if (res) {
+              poner('--- Resumen de ' + f.name + ' ---\n' + res);
+              pdf.estado = 'resumido';
+              App.toast('Listo: se resumió ' + f.name + ' con lo que sirve para cotizar. Revísalo en el campo del requerimiento.', 'ok');
+            } else {
+              if (r.texto.trim()) poner('--- ' + f.name + ' ---\n' + r.texto);
+              var lugar = Math.max(0, App.MAX_FOTOS_IA - S.draft.fotos.length), usadas = r.imagenes.slice(0, lugar);
+              usadas.forEach(function (x) { S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + x.pag + '.jpg', dataUrl: x.dataUrl, dePdf: true }); });
+              pdf.estado = r.imagenes.length ? 'imagenes' : 'texto'; pdf.imgs = usadas.length;
+              App.toast(r.imagenes.length ? f.name + ' trae ' + r.imagenes.length + ' hoja(s) en imagen. ' + (usadas.length ? 'Se agregaron ' + usadas.length + ' como fotos. ' : '') + 'El resumen automático solo funciona en la versión publicada en Claude.' : 'Se copió el texto de ' + f.name + '. El resumen automático solo funciona en la versión publicada en Claude.', '');
+            }
+            pinta();
+          });
         }).catch(function () { pdf.estado = 'error'; pinta(); App.toast('No se pudo leer ' + f.name + '. Se guarda como adjunto; pega el texto importante a mano.', 'error'); });
       });
       var b = App.$('#draft-adj'); if (b) b.innerHTML = ui.draftAdjHtml(); t.value = '';
