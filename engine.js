@@ -403,18 +403,21 @@
   }
 
   /* ------------------------------------------------------------ IA: prompt y validación */
-  function promptFor(input, cfg) {
+  function promptFor(input, cfg, base) {
     var cat = Object.keys(catalogoMap(cfg)).map(function (k) { var c = catalogoMap(cfg)[k]; return c.codigo + ' | ' + c.disciplina + ' | ' + c.descripcion + ' | ' + c.unidad; }).join('\n');
     return [
       'Eres un ingeniero de aplicaciones senior de Solmei, empresa mexicana de automatización industrial. Analiza el levantamiento técnico y propón el alcance para cotizar.',
       'Responde SOLO con un objeto JSON válido, sin texto antes ni después, con esta forma exacta:',
-      '{"resumen": string, "explicaciones": {"controles": string, "automatizacion": string, "mecanica": string}, "alcance": {"controles": [string], "automatizacion": [string], "mecanica": [string]}, "materiales": [{"codigo": string, "cantidad": number, "motivo": string}], "horas": [{"disciplina": "controles"|"automatizacion"|"mecanica", "rol": "programacion"|"diseno"|"tecnicos"|"ayudantes", "horas": number, "concepto": string}], "supuestos": [{"tipo": "supuesto"|"faltante", "seccion": "controles"|"automatizacion"|"mecanica"|"proyectos"|"general", "texto": string}]}',
+      '{"resumen": string, "explicaciones": {"controles": string, "automatizacion": string, "mecanica": string}, "alcance": {"controles": [string], "automatizacion": [string], "mecanica": [string]}, "materiales": [{"codigo": string, "cantidad": number, "motivo": string, "disciplina": "controles"|"automatizacion"|"mecanica"}], "horas": [{"disciplina": "controles"|"automatizacion"|"mecanica", "rol": "programacion"|"diseno"|"tecnicos"|"ayudantes", "horas": number, "concepto": string}], "supuestos": [{"tipo": "supuesto"|"faltante", "seccion": "controles"|"automatizacion"|"mecanica"|"proyectos"|"general", "texto": string}]}',
       'Reglas: usa solo códigos del catálogo. No inventes precios. Las explicaciones van en español claro, para alguien sin formación en controles, con máximo 3 oraciones por disciplina; si una disciplina no aplica escribe "Sin trabajos de esta disciplina según el levantamiento.". Todo dato que no esté en el levantamiento y que hayas tenido que suponer va en supuestos con tipo "supuesto". Todo dato necesario que no puedas suponer con seguridad va con tipo "faltante". Incluye horas de diseño, programación, técnicos y ayudantes por disciplina. No uses guiones largos.',
       'CATÁLOGO (codigo | disciplina | descripción | unidad):', cat,
+      (base && base.length ? ['BASE DE PRECIOS DE SOLMEI (id | categoría | descripción | modelo | marca). Son materiales reales que Solmei ya cotizó. Cuando un material del levantamiento corresponda a uno de esta lista, usa su id (por ejemplo M00030) como "codigo" e indica su "disciplina". Usa los códigos del CATÁLOGO solo para lo que no tenga equivalente en esta lista. No repitas el mismo material con los dos códigos.',
+        base.map(function (b) { return b.id + ' | ' + b.cat + ' | ' + b.descripcion + ' | ' + (b.modelo || '') + ' | ' + (b.marca || ''); }).join('\n')].join('\n') : ''),
       'LEVANTAMIENTO',
       'Cliente: ' + input.cliente, 'Planta: ' + (input.planta || 'sin dato'), 'Ubicación respecto a Solmei: ' + (input.ubicacion || 'sin definir'),
       'Título: ' + input.titulo, 'Notas del levantamiento:', String(input.notas || '').slice(0, 6000),
-      'Texto del requerimiento del cliente (PDF):', String(input.pdfTexto || '').slice(0, 6000)
+      'Texto del requerimiento del cliente (PDF):', String(input.pdfTexto || '').slice(0, 12000),
+      'Si se adjuntan imágenes, son fotos del levantamiento o páginas del PDF del cliente: úsalas para cantidades, medidas, marcas y condiciones del sitio.'
     ].join('\n');
   }
 
@@ -432,7 +435,13 @@
       if (!x || typeof x.codigo !== 'string') return;
       var q = Number(x.cantidad);
       if (!isFinite(q) || q <= 0) return;
-      out.materiales.push({ codigo: x.codigo.trim(), cantidad: round2(q), motivo: String(x.motivo || '').slice(0, 200), descripcion: x.descripcion ? String(x.descripcion).slice(0, 200) : undefined });
+      var m = { codigo: x.codigo.trim(), cantidad: round2(q), motivo: String(x.motivo || '').slice(0, 200), descripcion: x.descripcion ? String(x.descripcion).slice(0, 200) : undefined };
+      var b = x.base;
+      if (b && typeof b === 'object' && D.DISCIPLINAS.indexOf(b.seccion) >= 0 && isFinite(Number(b.precio))) {
+        var t = function (v, n) { return String(v == null ? '' : v).slice(0, n || 200); };
+        m.base = { refId: t(b.refId, 40), descripcion: t(b.descripcion, 300), modelo: t(b.modelo), marca: t(b.marca), proveedor: t(b.proveedor), entrega: t(b.entrega), precio: round2(Math.max(0, Number(b.precio))), seccion: b.seccion };
+      }
+      out.materiales.push(m);
     });
     (Array.isArray(raw.horas) ? raw.horas : []).slice(0, 60).forEach(function (x) {
       if (!x || !D.ROLES_HORAS[x.rol] || D.DISCIPLINAS.indexOf(x.disciplina) < 0) return;
@@ -499,11 +508,15 @@
 
     var merged = {};
     (raw.materiales || []).forEach(function (r) {
-      var c = cat[r.codigo];
-      var k = r.codigo + (c ? '' : '|' + (r.descripcion || ''));
+      var c = cat[r.codigo], b = r.base;
+      var k = r.codigo + (c || b ? '' : '|' + (r.descripcion || ''));
       if (merged[k]) { merged[k].cantidad = round2(merged[k].cantidad + r.cantidad); return; }
       var p;
-      if (c) p = nuevaPartida('materiales', c.disciplina, { codigo: c.codigo, descripcion: c.descripcion, unidad: c.unidad, cantidad: r.cantidad, precio: c.precio, motivo: r.motivo || '' });
+      if (b) {
+        p = nuevaPartida('materiales', b.seccion, { codigo: b.refId || r.codigo, refId: b.refId || r.codigo, descripcion: b.descripcion, modelo: b.modelo, marca: b.marca, proveedor: b.proveedor, entrega: b.entrega,
+          unidad: 'pza', cantidad: r.cantidad, precio: b.precio, iva: false, motivo: r.motivo || '', noCatalogado: !(b.precio > 0) });
+        if (!(b.precio > 0)) addSup({ tipo: 'faltante', seccion: b.seccion, texto: 'Precio por definir de ' + b.descripcion + ' (' + (b.refId || r.codigo) + ').' });
+      } else if (c) p = nuevaPartida('materiales', c.disciplina, { codigo: c.codigo, descripcion: c.descripcion, unidad: c.unidad, cantidad: r.cantidad, precio: c.precio, motivo: r.motivo || '' });
       else {
         p = nuevaPartida('materiales', 'controles', { codigo: r.codigo, descripcion: r.descripcion || ('Partida no catalogada ' + r.codigo), unidad: 'pza', cantidad: r.cantidad, precio: 0, motivo: r.motivo || '', noCatalogado: true });
         addSup({ tipo: 'faltante', seccion: 'controles', texto: 'Precio por definir de la partida no catalogada ' + r.codigo + '.' });

@@ -349,6 +349,83 @@
       .slice(0, limite || 8).map(function (x) { return x.m; });
   };
 
+  /* Materiales de la base que se le ofrecen a la IA: los que más palabras comparten con el levantamiento.
+     Las palabras raras pesan más que las comunes. Un renglón por material (el proveedor más cotizado). */
+  App.MAX_FOTOS_IA = 6;
+  App.candidatosBase = function (texto, limite) {
+    if (!S.mat) return [];
+    var stop = { para: 1, con: 1, los: 1, las: 1, del: 1, una: 1, que: 1, por: 1, sin: 1, como: 1, debe: 1, este: 1, esta: 1, sobre: 1, entre: 1, cada: 1, tipo: 1, solmei: 1, cliente: 1, linea: 1, equipo: 1 };
+    var w = {}; E.norm(texto).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).forEach(function (p) { if (p.length > 3 && !stop[p]) w[p] = 1; });
+    var palabras = Object.keys(w); if (!palabras.length) return [];
+    var mejor = {};
+    S.mat.filas.forEach(function (m) { var a = mejor[m.id]; if (!a || (m.veces || 0) > (a.veces || 0)) mejor[m.id] = m; });
+    var filas = Object.keys(mejor).map(function (k) { return mejor[k]; });
+    var df = {}; palabras.forEach(function (p) { df[p] = 0; });
+    filas.forEach(function (m) { palabras.forEach(function (p) { if (m._t.indexOf(p) >= 0) df[p]++; }); });
+    palabras = palabras.filter(function (p) { return df[p] > 0 && df[p] < filas.length * 0.3; });
+    return filas.map(function (m) {
+      var n = 0; palabras.forEach(function (p) { if (m._t.indexOf(p) >= 0) n += 1 / Math.log(2 + df[p]); });
+      return { m: m, n: n };
+    }).filter(function (x) { return x.n > 0; }).sort(function (a, b) { return b.n - a.n || (b.m.veces || 0) - (a.m.veces || 0); })
+      .slice(0, limite || 150).map(function (x) { return x.m; });
+  };
+  /* Convierte los ids de la base que eligió la IA en partidas con proveedor, precio y entrega. */
+  App.resolverBase = function (res, cand) {
+    if (!res || !Array.isArray(res.materiales) || !cand || !cand.length) return;
+    var map = {}; cand.forEach(function (m) { map[m.id] = m; });
+    var secDeCat = function (c) { return c === 1 ? 'mecanica' : (c === 0 ? 'controles' : 'automatizacion'); };
+    res.materiales.forEach(function (x) {
+      var m = x && typeof x.codigo === 'string' && map[x.codigo.trim()]; if (!m) return;
+      var sec = D.DISCIPLINAS.indexOf(x.disciplina) >= 0 ? x.disciplina : secDeCat(m.categoria);
+      x.base = { refId: m.id, descripcion: m.descripcion, modelo: m.modelo, marca: m.marca, proveedor: m.proveedor, entrega: m.entrega, precio: App.precioMat(m), seccion: sec };
+    });
+  };
+
+  /* -------------------------------------------------------------- lectura de PDF del cliente */
+  var pdfLib = null;
+  function cargarPdfJs() {
+    if (pdfLib) return pdfLib;
+    pdfLib = new Promise(function (ok, ko) {
+      if (window.pdfjsLib) return ok(window.pdfjsLib);
+      var sc = document.createElement('script'); sc.src = 'vendor/pdf.min.js';
+      sc.onload = function () { if (!window.pdfjsLib) return ko(new Error('pdf.js no cargó')); window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; ok(window.pdfjsLib); };
+      sc.onerror = function () { pdfLib = null; ko(new Error('No se pudo cargar el lector de PDF')); };
+      document.head.appendChild(sc);
+    });
+    return pdfLib;
+  }
+  /* Devuelve { texto, paginas, escaneado, imagenes }. Si casi no hay texto (PDF escaneado), dibuja las primeras páginas como imágenes. */
+  App.leerPdf = function (file, maxImgs) {
+    return Promise.all([cargarPdfJs(), file.arrayBuffer()]).then(function (r) {
+      return r[0].getDocument({ data: new Uint8Array(r[1]), isEvalSupported: false }).promise;
+    }).then(function (doc) {
+      var n = Math.min(doc.numPages, 40), partes = [], i = 1;
+      function sig() {
+        if (i > n) return Promise.resolve();
+        var k = i++;
+        return doc.getPage(k).then(function (pg) { return pg.getTextContent(); }).then(function (tc) {
+          partes.push(tc.items.map(function (it) { return (it.str || '') + (it.hasEOL ? '\n' : ' '); }).join('').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim());
+        }).then(sig);
+      }
+      return sig().then(function () {
+        var texto = partes.filter(Boolean).join('\n\n'), util = texto.replace(/\s/g, '').length;
+        var out = { texto: texto, paginas: doc.numPages, escaneado: util < 60 * Math.min(n, 3), imagenes: [] };
+        if (!out.escaneado || !maxImgs) return out;
+        var j = 1, m = Math.min(doc.numPages, maxImgs);
+        function img() {
+          if (j > m) return Promise.resolve(out);
+          return doc.getPage(j++).then(function (pg) {
+            var v0 = pg.getViewport({ scale: 1 }), esc = Math.min(2, 1200 / v0.width), v = pg.getViewport({ scale: esc });
+            var cv = document.createElement('canvas'); cv.width = Math.round(v.width); cv.height = Math.round(v.height);
+            var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+            return pg.render({ canvasContext: cx, viewport: v }).promise.then(function () { out.imagenes.push(cv.toDataURL('image/jpeg', 0.72)); });
+          }).then(img);
+        }
+        return img();
+      });
+    });
+  };
+
   /* ---------------------------------------------------------------------- datos de ejemplo */
   App.buildSeeds = function (cfg, tnow) {
     var H = 3600000, DAY = 24 * H;
@@ -486,16 +563,18 @@
     var pr = E.puede(S.role, 'procesar'); if (!pr.ok) { App.toast(pr.msg, 'error'); return Promise.resolve(); }
     S.busy[levId] = 'Analizando el levantamiento…'; App.ui.render();
     var lev = E.clone(base), raw = null, motor = 'reglas', aviso = '';
+    var cand = App.candidatosBase([lev.titulo, lev.notas, lev.pdfTexto].join(' '), 150);
     return App.cap('sample').then(function (sample) {
       if (!sample) return null;
       var opts = { modelTier: 'default', cache: false };
       var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
       return lim.then(function (l) {
-        var fotos = (S.fotos[levId] || []).slice(0, 3);
+        var fotos = (S.fotos[levId] || []).slice(0, App.MAX_FOTOS_IA);
         if (l && l.images && fotos.length) opts.images = fotos.map(function (f) { return dataUrlToBlob(f.dataUrl); });
-        return sample.json(E.promptFor(lev, S.cfg), opts);
+        return sample.json(E.promptFor(lev, S.cfg, cand), opts);
       }).then(function (res) {
         if (typeof res === 'string') res = JSON.parse(res.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, ''));
+        App.resolverBase(res, cand);
         var r = E.validarRaw(res);
         var mov = r.materiales.some(function (m) { return /^(MEC-BAN|MEC-ROD|AUT-ROB|AUT-CIL|CTL-SRV|CTL-VFD)/.test(m.codigo); });
         E.faltantesGenerales(lev, mov).forEach(function (f) { r.supuestos.push(f); });

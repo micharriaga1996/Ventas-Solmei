@@ -457,7 +457,26 @@
       t.value = '';
     } else if (t.id === 'in-pdf') {
       S.draft = S.draft || { fotos: [], pdfs: [], audios: [] };
-      Array.prototype.slice.call(t.files || []).forEach(function (f) { if (S.draft.pdfs.length < 5) S.draft.pdfs.push({ id: nid(), nombre: f.name, tam: f.size }); });
+      Array.prototype.slice.call(t.files || []).forEach(function (f) {
+        if (S.draft.pdfs.length >= 5) return App.toast('Máximo 5 PDF por levantamiento.', 'error');
+        var pdf = { id: nid(), nombre: f.name, tam: f.size, estado: 'leyendo' }; S.draft.pdfs.push(pdf);
+        var pinta = function () { var b = App.$('#draft-adj'); if (b) b.innerHTML = ui.draftAdjHtml(); };
+        App.leerPdf(f, Math.max(0, App.MAX_FOTOS_IA - S.draft.fotos.length)).then(function (r) {
+          if (S.draft.pdfs.indexOf(pdf) < 0) return;
+          pdf.paginas = r.paginas;
+          if (!r.escaneado) {
+            var ta = App.$('textarea[name=pdfTexto]');
+            if (ta) ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + '--- ' + f.name + ' ---\n' + r.texto;
+            pdf.estado = 'texto'; pdf.chars = r.texto.length;
+            App.toast('Se leyó el texto de ' + f.name + ' (' + r.paginas + ' pág.). Quedó en el campo del requerimiento; revísalo o recórtalo si quieres.', 'ok');
+          } else {
+            r.imagenes.forEach(function (u, i) { if (S.draft.fotos.length < App.MAX_FOTOS_IA) S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + (i + 1) + '.jpg', dataUrl: u, dePdf: true }); });
+            pdf.estado = 'escaneado'; pdf.imgs = r.imagenes.length;
+            App.toast(f.name + ' es escaneado (sin texto). ' + (r.imagenes.length ? 'Se agregaron ' + r.imagenes.length + ' página(s) como fotos para que la IA las vea.' : 'Ya no hay lugar para fotos: pega el texto importante a mano.'), '');
+          }
+          pinta();
+        }).catch(function () { pdf.estado = 'error'; pinta(); App.toast('No se pudo leer ' + f.name + '. Se guarda como adjunto; pega el texto importante a mano.', 'error'); });
+      });
       var b = App.$('#draft-adj'); if (b) b.innerHTML = ui.draftAdjHtml(); t.value = '';
     }
   });
