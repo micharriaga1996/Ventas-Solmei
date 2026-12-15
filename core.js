@@ -419,7 +419,22 @@
         var cuenta = {};
         hojas.forEach(function (h) { var vistos = {}; h.lineas.forEach(function (l) { if (!vistos[l]) { vistos[l] = 1; cuenta[l] = (cuenta[l] || 0) + 1; } }); });
         var rep = function (l) { return hojas.length >= 3 && cuenta[l] >= Math.max(2, Math.ceil(hojas.length / 2)); };
-        hojas.forEach(function (h) { h.limpio = h.lineas.filter(function (l) { return !rep(l) && !/^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|of|\/)\s*\d+)?$/i.test(l); }); h.chars = h.limpio.join('').length; });
+        /* basura típica de formularios: etiquetas sin dato, casillas sueltas e instrucciones para llenar */
+        var basura = function (l) {
+          return /^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|of|\/)\s*\d+)?$/i.test(l) || /^(s[ií]|no|x|n\/a|qty:?\s*\d*)$/i.test(l) || l.length < 3 ||
+            /^([^:]{1,40}:\s*)+$/.test(l) || /^\(.*\)$/.test(l) ||
+            /(por favor|si requiere|favor de|generar pdf|fecha efectiva|^rev(isi[oó]n)?\s*:|^n[uú]mero\s*:|por motivos del formato|descripci[oó]n detallada del)/i.test(l);
+        };
+        hojas.forEach(function (h) {
+          var quitada = false;
+          h.limpio = h.lineas.filter(function (l) {
+            /* renglón que continúa una instrucción quitada (empieza en minúscula o es corto y sin números) */
+            var sigue = quitada && (/^[a-záéíóúñ("]/.test(l) || (l.length < 28 && !/\d/.test(l) && l !== l.toUpperCase()));
+            quitada = rep(l) || basura(l) || sigue;
+            return !quitada;
+          });
+          h.chars = h.limpio.join('').length;
+        });
         var out = { paginas: doc.numPages, texto: hojas.filter(function (h) { return h.limpio.length; }).map(function (h) { return h.limpio.join('\n'); }).join('\n\n'), imagenes: [] };
         if (!maxImgs) return out;
         var cand = hojas.filter(function (h) { return h.chars < 400; });
