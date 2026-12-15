@@ -8,6 +8,8 @@
     grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>',
     list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
     book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+    users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
     clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
     sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
     bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
@@ -65,7 +67,7 @@
   ui.marcarVistas = function () { ui.notificaciones().forEach(function (n) { seen[n.key] = 1; }); lsSet('solmei_seen', JSON.stringify(Object.keys(seen).slice(-300))); };
 
   /* ---------------------------------------------------------------------------- estructura */
-  var NAV = [['dashboard', 'Dashboard', 'grid'], ['levantamientos', 'Levantamientos', 'list'], ['comun', 'Común de ingeniería', 'book'], ['actividad', 'Actividad', 'clock'], ['configuracion', 'Configuración', 'sliders']];
+  var NAV = [['dashboard', 'Dashboard', 'grid'], ['levantamientos', 'Levantamientos', 'list'], ['clientes', 'Clientes', 'users'], ['base', 'Base de precios', 'tag'], ['comun', 'Común de ingeniería', 'book'], ['actividad', 'Actividad', 'clock'], ['configuracion', 'Configuración', 'sliders']];
   var ESTADO_ALM = { nube: ['ok', 'Guardado en la nube'], conectando: ['info', 'Conectando…'], memoria: ['warn', 'Solo en memoria'], 'sin-conexion': ['warn', 'Sin conexión al almacenamiento'] };
 
   ui.renderChrome = function () {
@@ -79,7 +81,7 @@
       '<nav class="nav" aria-label="Secciones">' + NAV.map(function (n) {
         return '<a href="#' + n[0] + '" data-act="nav" data-v="' + n[0] + '"' + (vista === n[0] ? ' aria-current="page"' : '') + '>' + ico(n[2]) + '<span>' + n[1] + '</span>' + (n[0] === 'levantamientos' && pend ? '<span class="badge" aria-label="' + pend + ' pendientes">' + pend + '</span>' : '') + '</a>';
       }).join('') + '</nav>' +
-      '<div class="side-foot"><span class="pill ' + al[0] + '">' + esc(al[1]) + '</span><span>Datos de ejemplo inventados. Precios, tarifas y clientes son ilustrativos.</span></div>';
+      '<div class="side-foot"><span class="pill ' + al[0] + '">' + esc(al[1]) + '</span><span>' + (S.datos && S.datos.base === 'ok' ? 'Datos de Solmei cargados' + (S.datos.generado ? ' (' + esc(App.fmtDia(S.datos.generado)) + ')' : '') + '. Clientes, tarifas y base de precios son reales: no compartas esta app fuera de Solmei.' : 'Datos de ejemplo inventados. Precios, tarifas y clientes son ilustrativos.') + '</span></div>';
     var notifs = ui.notificaciones(), nuevas = notifs.filter(function (n) { return !seen[n.key]; }).length;
     top.innerHTML = '<button type="button" class="btn icon-btn menu-btn" data-act="menu" aria-label="Abrir menú">' + ico('menu') + '</button>' +
       '<div class="search" role="search"><label class="sr" for="buscador">Buscar levantamientos, folios o partidas</label><input id="buscador" type="search" placeholder="Buscar cliente, folio o partida" autocomplete="off"><div class="results" id="search-results" hidden></div></div>' +
@@ -94,7 +96,7 @@
     if (S.view !== 'nuevo') return false;
     if (App.voz && App.voz.activo) return true;
     var f = App.$('#form-nuevo'); if (!f) return false;
-    return Array.prototype.some.call(f.querySelectorAll('input[type=text],textarea'), function (x) { return x.value.trim(); });
+    return Array.prototype.some.call(f.querySelectorAll('input[type=text],input[type=email],textarea,select[name=empresaId]'), function (x) { return x.value.trim(); });
   }
   function editing() {
     if (formNuevoConDatos()) return true;
@@ -123,6 +125,8 @@
       else if (S.view === 'lev') html = ui.viewLev();
       else if (S.view === 'comun') html = ui.viewComun();
       else if (S.view === 'actividad') html = ui.viewActividad();
+      else if (S.view === 'clientes') html = ui.viewClientes();
+      else if (S.view === 'base') html = ui.viewBase();
       else if (S.view === 'configuracion') html = ui.viewConfig();
       else html = ui.viewDashboard();
     } catch (e) { html = '<div class="banner bad">Ocurrió un error al mostrar esta pantalla: ' + esc(e.message) + '</div>'; if (window.console) console.error(e); }
@@ -145,7 +149,7 @@
   ui.syncHash = function () {
     var h = (location.hash || '').replace('#', '');
     if (/^lev-/.test(h)) { var id = h.slice(4); if (S.levs.some(function (l) { return l.id === id; }) || S.cargando) { S.view = 'lev'; S.levId = id; return; } }
-    if (['dashboard', 'levantamientos', 'nuevo', 'comun', 'actividad', 'configuracion'].indexOf(h) >= 0) { S.view = h; S.levId = null; }
+    if (['dashboard', 'levantamientos', 'nuevo', 'comun', 'actividad', 'configuracion', 'clientes', 'base'].indexOf(h) >= 0) { S.view = h; S.levId = null; }
   };
 
   /* ---------------------------------------------------------------------------- dashboard */
@@ -227,10 +231,10 @@
     return '<div class="page-head"><div class="grow"><h1>Nuevo levantamiento</h1><p>Sube notas, fotos y el PDF del cliente. La app explica el requerimiento y propone materiales, horas y personal.</p></div>' + btn('nav', 'Volver', { icon: 'back', data: { v: 'levantamientos' } }) + '</div>' +
       (!ok.ok ? '<div class="banner warn" role="alert">' + ico('lock') + '<span>' + esc(ok.msg) + '</span></div>' : '') +
       '<form id="form-nuevo" data-form="nuevo" class="card stack" novalidate><div class="form-grid">' +
-      '<label class="f"><span>Cliente *</span><input type="text" name="cliente" required autocomplete="off"></label>' +
+      ui.camposCliente() +
       '<label class="f"><span>Planta o ciudad</span><input type="text" name="planta" autocomplete="off"></label>' +
       '<label class="f full"><span>Título del levantamiento *</span><input type="text" name="titulo" required placeholder="Ejemplo: Banda de inspección con visión" autocomplete="off"></label>' +
-      '<label class="f"><span>Contacto del cliente</span><input type="text" name="contacto" placeholder="Correo o teléfono" autocomplete="off"></label>' +
+      ui.campoAtendio() +
       '<label class="f"><span>Ubicación respecto a Solmei</span><select name="ubicacion"><option value="sin_definir">Sin definir</option><option value="local">Local, sin hospedaje</option><option value="foraneo">Foránea, con hospedaje y viaje</option></select><span class="hint">De esto dependen los viáticos y los viajes.</span></label>' +
       '<label class="f full"><span>Notas del levantamiento</span><textarea name="notas" rows="7" placeholder="Qué debe hacer el equipo, cantidades, medidas, voltaje, marcas, producción, fechas de paro…"></textarea></label>' +
       '<div class="f full voz" id="voz-box">' + ui.vozHtml() + '</div>' +
@@ -272,7 +276,6 @@
   }
   ui.refrescarComun = function () { var b = App.$('#comun-res'); if (b) b.innerHTML = resComun(); };
   ui.viewComun = function () {
-    var T = S.cfg.tarifas, V = S.cfg.viaticos;
     var integ = D.INTEGRACIONES.filter(function (i) { return i.id === 'comun'; })[0];
     return '<div class="page-head"><div class="grow"><h1>Común de ingeniería</h1><p>Consulta criterios técnicos, catálogo de materiales y tarifas.</p></div></div>' +
       '<div class="banner warn" style="margin-bottom:14px">' + ico('alert') + '<span><b>Datos de ejemplo.</b> ' + esc(integ.detalle) + '</span></div>' +
@@ -280,8 +283,8 @@
       '<div class="row"><button class="btn primary" type="submit">Preguntar a la IA con esta información</button><span class="muted small">La búsqueda de abajo se actualiza al escribir. La IA responde solo con lo que está en esta sección.</span></div>' +
       (S.comunResp ? '<div class="banner" role="status"><div><b>' + esc(S.comunResp.q) + '</b><p style="white-space:pre-wrap;margin-top:4px">' + esc(S.comunResp.t) + '</p></div></div>' : '') + '</form>' +
       '<div id="comun-res">' + resComun() + '</div>' +
-      '<h3 style="margin:14px 0 8px">Tarifas vigentes</h3><div class="grid g2"><div class="tw"><table><thead><tr><th>Rol</th><th class="n">Tarifa por hora (MXN)</th></tr></thead><tbody>' + Object.keys(D.ROLES_HORAS).map(function (r) { return '<tr><td>' + D.ROLES_HORAS[r] + '</td><td class="n">' + esc(money(T[r])) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
-      '<div class="tw"><table><thead><tr><th>Viático</th><th class="n">Tarifa (MXN)</th></tr></thead><tbody><tr><td>Alimentos por persona y día</td><td class="n">' + esc(money(V.alimentos)) + '</td></tr><tr><td>Hospedaje por persona y noche</td><td class="n">' + esc(money(V.hospedaje)) + '</td></tr><tr><td>Transporte local por persona y día</td><td class="n">' + esc(money(V.transporteLocal)) + '</td></tr><tr><td>Viaje redondo por persona</td><td class="n">' + esc(money(V.viajeRedondo)) + '</td></tr></tbody></table></div></div>';
+      '<h3 style="margin:14px 0 8px">Tarifas vigentes</h3><div class="grid g2"><div class="tw"><table><thead><tr><th>Mano de obra</th><th class="n">Monto (MXN)</th></tr></thead><tbody>' + (S.cfg.manoObra || []).map(function (m) { return '<tr><td>' + esc(m.concepto) + '</td><td class="n">' + (m.unidad === 'libre' ? 'Libre' : esc(money(m.monto)) + ' por ' + (m.unidad === 'dia' ? 'día' : 'hora')) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="tw"><table><thead><tr><th>Viáticos y transporte</th><th class="n">Monto (MXN)</th></tr></thead><tbody>' + (S.cfg.viaticosLista || []).concat(S.cfg.transporteLista || []).map(function (v) { return '<tr><td>' + esc(v.concepto) + '</td><td class="n">' + (v.monto ? esc(money(v.monto)) + ' por ' + esc(String(v.unidad).replace('persona-', 'persona por ')) : 'Según cotización') + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
   };
 
   /* --------------------------------------------------------------------------------- actividad */
@@ -308,20 +311,18 @@
     return '<label class="f"><span>' + esc(label) + '</span><input type="number" name="' + name + '" value="' + (val == null ? '' : esc(val)) + '" step="' + (o.step || 'any') + '" min="0"' + dis + (o.ph ? ' placeholder="' + esc(o.ph) + '"' : '') + '>' + (o.hint ? '<span class="hint">' + esc(o.hint) + '</span>' : '') + '</label>';
   }
   ui.viewConfig = function () {
-    var c = S.cfg, ok = E.puede(S.role, 'config'), dis = !ok.ok, T = c.tarifas, V = c.viaticos, K = c.condiciones, X = c.textos, P = E.catalogoMap(c);
+    var c = S.cfg, ok = E.puede(S.role, 'config'), dis = !ok.ok, K = c.condiciones, X = c.textos, P = E.catalogoMap(c);
     var area = function (name, label, val, rows) { return '<label class="f full"><span>' + esc(label) + '</span><textarea name="' + name + '" rows="' + (rows || 3) + '"' + (dis ? ' disabled' : '') + '>' + esc(val) + '</textarea></label>'; };
     return '<div class="page-head"><div class="grow"><h1>Configuración</h1><p>Tarifas, catálogo, parámetros comerciales y textos de la cotización. Los cambios aplican a propuestas nuevas, no cambian las ya generadas.</p></div></div>' +
       (dis ? '<div class="banner warn" role="alert">' + ico('lock') + '<span>' + esc(ok.msg) + ' Puedes consultar los valores, no editarlos.</span></div><div style="height:12px"></div>' : '') +
       '<form data-form="config" class="stack" novalidate>' +
       '<section class="card"><h2>Parámetros comerciales</h2><div class="form-grid">' + numField('iva', 'IVA (%)', Math.round(c.iva * 100), { dis: dis }) + numField('anticipoPct', 'Anticipo (% del costo total)', c.anticipoPct, { dis: dis }) + numField('polizaAnticipoPct', 'Póliza del anticipo (% del anticipo)', c.polizaAnticipoPct, { dis: dis, hint: 'En 0 la póliza queda en $0.00 en la cotización.' }) + numField('semanasSuministro', 'Semanas de suministro de materiales', c.semanasSuministro, { dis: dis, hint: 'Base del tiempo de entrega.' }) + numField('alertaDiasRevision', 'Días sin movimiento para alertar una revisión', c.alertaDiasRevision, { dis: dis }) +
       numField('lineaBaseHoras', 'Línea base: horas de levantamiento a cotización enviada', c.lineaBaseHoras, { dis: dis, ph: 'Por definir', hint: 'Dato pendiente del PRD. Con esta cifra el dashboard mide la mejora.' }) + numField('metaHoras', 'Meta: horas de levantamiento a cotización enviada', c.metaHoras, { dis: dis, ph: 'Por definir' }) + '</div></section>' +
-      '<section class="card"><h2>Tarifas por rol y viáticos (MXN)</h2><p class="muted small" style="margin-bottom:8px">Valores de ejemplo. El origen real de tarifas y quién las fija es una decisión pendiente del PRD. Solo Gerencia las edita.</p><div class="form-grid">' +
-      Object.keys(D.ROLES_HORAS).map(function (r) { return numField('tarifa_' + r, 'Hora de ' + D.ROLES_HORAS[r].toLowerCase(), T[r], { dis: dis }); }).join('') +
-      numField('via_alimentos', 'Alimentos por persona y día', V.alimentos, { dis: dis }) + numField('via_hospedaje', 'Hospedaje por persona y noche', V.hospedaje, { dis: dis }) + numField('via_transporteLocal', 'Transporte local por persona y día', V.transporteLocal, { dis: dis }) + numField('via_viajeRedondo', 'Viaje redondo por persona', V.viajeRedondo, { dis: dis }) + '</div></section>' +
+      ui.configTarifas(dis) +
       '<section class="card"><h2>Condiciones comerciales por defecto</h2><div class="form-grid">' + area('k_formaPago', 'Forma de pago', K.formaPago, 2) + numField('k_vigenciaDias', 'Vigencia (días naturales)', K.vigenciaDias, { dis: dis }) + numField('k_garantiaMeses', 'Garantía (meses)', K.garantiaMeses, { dis: dis }) + area('k_cambiosAlcance', 'Cambios de alcance', K.cambiosAlcance, 2) + area('k_cancelacion', 'Cancelación', K.cancelacion, 2) + '</div></section>' +
       '<section class="card"><h2>Textos de la cotización</h2><p class="muted small" style="margin-bottom:8px">Texto de ejemplo. Reemplázalo por el texto legal y técnico oficial de Solmei. En listas, una línea por renglón.</p><div class="form-grid">' +
       area('x_seguridad', 'Condiciones de seguridad', X.seguridad, 4) + area('x_responsabilidades', 'Responsabilidades del cliente', X.responsabilidades.join('\n'), 4) + area('x_exclusiones', 'Exclusiones', X.exclusiones.join('\n'), 4) + area('x_entrega', 'Entrega y aceptación', X.entrega, 3) + area('x_documentacion', 'Documentación para usuario', X.documentacion, 3) + area('x_garantia', 'Garantía (continúa después de los meses)', X.garantia, 3) + '</div></section>' +
-      '<section class="card"><h2>Catálogo de materiales (precio en MXN)</h2><div class="tw" style="max-height:420px;overflow-y:auto"><table><thead><tr><th>Código</th><th>Descripción</th><th>Unidad</th><th class="n">Precio</th></tr></thead><tbody>' +
+      '<section class="card"><h2>Familias genéricas de materiales (precio en MXN)</h2><p class="muted small" style="margin-bottom:8px">Las usa la propuesta automática como referencia. Después cada partida se cambia por el material real con "Buscar en base".</p><div class="tw" style="max-height:420px;overflow-y:auto"><table><thead><tr><th>Código</th><th>Descripción</th><th>Unidad</th><th class="n">Precio</th></tr></thead><tbody>' +
       D.CATALOGO.map(function (i) { return '<tr><td class="mono">' + esc(i.codigo) + '</td><td>' + esc(i.descripcion) + '</td><td>' + esc(i.unidad) + '</td><td class="n"><input type="number" name="p_' + esc(i.codigo) + '" value="' + P[i.codigo].precio + '" min="0" step="any" style="width:120px;text-align:right"' + (dis ? ' disabled' : '') + ' aria-label="Precio de ' + esc(i.codigo) + '"></td></tr>'; }).join('') + '</tbody></table></div></section>' +
       '<p class="err" id="cfg-err" role="alert"></p><div class="row">' + '<button type="submit" class="btn primary' + (dis ? ' locked' : '') + '">Guardar configuración</button>' + btn('ejemplos', 'Agregar datos de ejemplo', { locked: dis }) + '</div></form>' +
       '<section class="card" style="margin-top:14px"><h2>Integraciones</h2><div class="grid g2">' + D.INTEGRACIONES.map(function (i) { var p = { activa: 'ok', parcial: 'warn', ejemplo: 'info', pendiente: 'plain' }[i.estado]; return '<div class="card"><div class="row" style="justify-content:space-between"><h3>' + esc(i.nombre) + '</h3><span class="pill ' + p + '">' + { activa: 'Activa', parcial: 'Parcial', ejemplo: 'Datos de ejemplo', pendiente: 'Decisión pendiente' }[i.estado] + '</span></div><p class="muted" style="margin-top:6px">' + esc(i.detalle) + '</p></div>'; }).join('') + '</div></section>';

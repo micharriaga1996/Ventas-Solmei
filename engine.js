@@ -15,6 +15,34 @@
   var money = function (n) { return '$' + round2(n).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
   var fail = function (code, msg) { var e = new Error(msg); e.code = code; throw e; };
   var DAY = 86400000;
+  var IVA_F = 1.16;
+  var ceil0 = function (n) { return Math.ceil(Math.round((Number(n) || 0) * 100) / 100 - 1e-9); };
+
+  /* Importes de partida. Materiales: IVA solo si el renglón lo marca. Mano de obra: monto × personas × días u horas. */
+  function impMat(m) { return (Number(m.cantidad) || 0) * (Number(m.precio) || 0) * (m.iva ? IVA_F : 1); }
+  function impHor(h) { return (Number(h.horas) || 0) * (Number(h.tarifa) || 0) * (h.personas || 1); }
+  function horasEq(h) {
+    if (h.unidad === 'libre') return 0;
+    return (Number(h.horas) || 0) * (h.unidad === 'dia' ? 8 : 1) * (h.personas || 1);
+  }
+  function rolDeConcepto(t) {
+    t = norm(t);
+    if (/program/.test(t)) return 'programacion';
+    if (/disen/.test(t)) return 'diseno';
+    if (/ayudante/.test(t)) return 'ayudantes';
+    return 'tecnicos';
+  }
+  function manoObraDe(cfg, id) { return ((cfg && cfg.manoObra) || []).filter(function (m) { return m.id === id; })[0] || null; }
+  /* Concepto de mano de obra que se usa por defecto para cada rol de la propuesta automática. */
+  function tarifaPorRol(cfg, rol) {
+    var L = (cfg && cfg.manoObra) || [];
+    var pref = { programacion: [/program/, /taller/], diseno: [/disen/], tecnicos: [/tecnico/, /planta/], ayudantes: [/ayudante/, /planta/] }[rol] || [/tecnico/];
+    var hit = L.filter(function (m) { var t = norm(m.concepto); return pref.every(function (r) { return r.test(t); }); })[0] ||
+      L.filter(function (m) { return pref[0].test(norm(m.concepto)); })[0];
+    if (hit) return hit;
+    var t = (cfg && cfg.tarifas && cfg.tarifas[rol]) || 0;
+    return { id: '', concepto: D.ROLES_HORAS[rol] || rol, monto: t, unidad: 'hora' };
+  }
 
   /* ---------------------------------------------------------------- permisos */
   var SECC_EDIT = {
@@ -46,6 +74,8 @@
         return deny('Tu rol (' + R.label + ') no puede agregar partidas en ' + nombreSec + '. Esa parte la revisa ' + revisor + ' o Gerencia.');
       case 'precio':
         return rol === 'gerencia' ? ok : deny('Solo Gerencia de ingeniería cambia precios y tarifas. Pide el cambio a Gerencia.');
+      case 'margen': case 'clientes':
+        return (rol === 'aplicaciones' || rol === 'gerencia') ? ok : deny('Tu rol (' + R.label + ') no puede ' + (accion === 'margen' ? 'cambiar los porcentajes de precio' : 'editar clientes') + '. Pídelo a Aplicaciones o Gerencia.');
       case 'resolver':
         if (!ctx.seccion || ctx.seccion === 'general' || rol === 'aplicaciones' || rol === 'gerencia' || enAlcance) return ok;
         return deny('Tu rol (' + R.label + ') no puede resolver datos de ' + nombreSec + '. Pídelo a Aplicaciones o a ' + revisor + '.');
@@ -427,7 +457,7 @@
 
   function construirPersonal(horasLines) {
     var Ht = 0, Ha = 0;
-    horasLines.forEach(function (l) { if (l.rol === 'tecnicos') Ht += l.horas; if (l.rol === 'ayudantes') Ha += l.horas; });
+    horasLines.forEach(function (l) { if (l.rol === 'tecnicos') Ht += horasEq(l); if (l.rol === 'ayudantes') Ha += horasEq(l); });
     var out = [];
     if (Ht > 0) {
       var n = Ht <= 40 ? 1 : (Ht <= 120 ? 2 : (Ht <= 240 ? 3 : 4));
@@ -438,23 +468,19 @@
     return out;
   }
 
+  function viaticoDe(cfg, id) {
+    var L = (cfg && cfg.viaticosLista) || D.CONFIG_DEFAULT.viaticosLista;
+    return L.filter(function (v) { return v.id === id; })[0] || { id: id, concepto: id, monto: 0, unidad: 'persona-dia' };
+  }
   function planViaticos(personal, ubicacion, cfg) {
-    var v = (cfg && cfg.viaticos) || D.CONFIG_DEFAULT.viaticos;
     var personas = 0, dias = 0;
     personal.forEach(function (p) { personas += Number(p.personas) || 0; dias = Math.max(dias, Number(p.dias) || 0); });
     if (!personas || !dias) return [];
-    var foraneo = ubicacion !== 'local';
     var supU = ubicacion === 'sin_definir' ? ' La ubicación no está definida, se calculó como planta foránea.' : '';
-    var out = [
-      { clave: 'alim', concepto: 'Alimentos', unidad: 'persona-día', cantidad: personas * dias, tarifa: v.alimentos, supuesto: personas + ' persona(s) por ' + dias + ' día(s) en sitio.' },
-      { clave: 'trans', concepto: 'Transporte local', unidad: 'persona-día', cantidad: personas * dias, tarifa: v.transporteLocal, supuesto: 'Traslados diarios entre hotel o base y la planta del cliente.' }
-    ];
-    if (foraneo) {
-      var noches = dias > 1 ? dias : 0;
-      var viajes = dias > 10 ? 2 : 1;
-      if (noches > 0) out.splice(1, 0, { clave: 'hosp', concepto: 'Hospedaje', unidad: 'persona-noche', cantidad: personas * noches, tarifa: v.hospedaje, supuesto: 'Una noche por cada día en sitio cuando el trabajo dura más de un día.' + supU });
-      out.push({ clave: 'viaje', concepto: 'Viaje redondo', unidad: 'persona-viaje', cantidad: personas * viajes, tarifa: v.viajeRedondo, supuesto: viajes + ' viaje(s) redondo(s) por persona. Se agrega un segundo viaje cuando la obra pasa de 10 días.' + supU });
-    }
+    var linea = function (id, cantidad, sup) { var v = viaticoDe(cfg, id); return { clave: id, concepto: v.concepto, unidad: v.unidad, cantidad: cantidad, tarifa: v.monto, supuesto: sup }; };
+    if (ubicacion === 'local') return [linea('comida-slp', personas * dias, personas + ' persona(s) por ' + dias + ' día(s) en planta local.')];
+    var out = [linea('foraneo', personas * dias, personas + ' persona(s) por ' + dias + ' día(s) en sitio foráneo.' + supU)];
+    if (dias > 1) out.push(linea('hotel', personas * dias, 'Una noche de hotel por persona y por día en sitio.' + supU));
     return out;
   }
 
@@ -486,7 +512,9 @@
       P.materiales.push(p);
     });
     (raw.horas || []).forEach(function (r) {
-      P.horas.push(nuevaPartida('horas', r.disciplina, { rol: r.rol, concepto: r.concepto, horas: r.horas, tarifa: cfg.tarifas[r.rol] }));
+      var mo = tarifaPorRol(cfg, r.rol), dia = mo.unidad === 'dia';
+      P.horas.push(nuevaPartida('horas', r.disciplina, { rol: r.rol, concepto: r.concepto, tarifaId: mo.id, personal: mo.concepto, unidad: mo.unidad,
+        personas: 1, horas: dia ? Math.max(1, Math.ceil(r.horas / 8)) : r.horas, tarifa: mo.monto }));
     });
     construirPersonal(P.horas).forEach(function (p) {
       P.personal.push(nuevaPartida('personal', 'proyectos', { clave: p.clave, rol: p.rol, personas: p.personas, dias: p.dias, horas: p.horas }));
@@ -556,6 +584,9 @@
     var lev = {
       id: id || uid('lev'), numero: input.numero || '', cliente: cliente, planta: String(input.planta || '').trim(), contacto: String(input.contacto || '').trim(),
       titulo: titulo, ubicacion: ub, notas: notas, pdfTexto: pdf, adjuntos: adj,
+      empresaId: input.empresaId || null, contactoId: input.contactoId || null,
+      departamento: String(input.departamento || '').trim(), correo: String(input.correo || '').trim(),
+      atendio: input.atendio && input.atendio.nombre ? { id: input.atendio.id || null, nombre: String(input.atendio.nombre), email: String(input.atendio.email || ''), celular: String(input.atendio.celular || '') } : null,
       creadoPor: actor.rol, creadoEn: iso(ts), actualizadoEn: iso(ts), estado: 'cargado', procesado: null, bitacora: []
     };
     log(lev, actor, 'Levantamiento cargado', adj.length + ' adjunto(s), ' + notas.length + ' caracteres de notas', ts);
@@ -589,24 +620,48 @@
     if (!p) fail('validacion', 'La partida ya no existe. Actualiza la pantalla.');
     return p;
   }
-  var CAMPOS = { materiales: ['cantidad', 'descripcion', 'precio', 'motivo'], horas: ['horas', 'concepto', 'tarifa'], personal: ['personas', 'dias'], viaticos: ['cantidad', 'concepto', 'tarifa', 'supuesto'] };
+  var CAMPOS = { materiales: ['cantidad', 'descripcion', 'precio', 'motivo', 'modelo', 'marca', 'proveedor', 'entrega', 'iva', 'base'], horas: ['horas', 'concepto', 'tarifa', 'personas', 'tarifaId'], personal: ['personas', 'dias'], viaticos: ['cantidad', 'concepto', 'tarifa', 'supuesto'] };
   var NUM = { cantidad: 1, precio: 1, horas: 1, tarifa: 1, personas: 1, dias: 1 };
+  var LIBRE = { motivo: 1, supuesto: 1, modelo: 1, marca: 1, proveedor: 1, entrega: 1 };
 
   function editarPartida(lev, tipo, id, cambios, cfg, actor, ts) {
     bloqueado(lev);
     var p = buscar(lev, tipo, id);
     chk(puede(actor.rol, 'editar', { seccion: p.seccion }));
     var diffs = [];
+    cambios = Object.assign({}, cambios);
+    /* Material tomado de la base de precios: reemplaza descripción, datos del proveedor y precio. */
+    if (tipo === 'materiales' && cambios.base) {
+      var b = cambios.base; delete cambios.base;
+      ['descripcion', 'modelo', 'marca', 'proveedor', 'entrega'].forEach(function (k) { if (b[k] != null) cambios[k] = b[k]; });
+      if (p.precio !== round2(b.precio)) { diffs.push('precio: ' + p.precio + ' → ' + round2(b.precio) + ' (base de precios)'); p.precio = round2(b.precio); }
+      p.refId = b.refId || null; p.noCatalogado = false; if (p.codigo === 'MANUAL' || !p.codigo) p.codigo = b.refId || p.codigo;
+    }
+    /* Cambio de concepto de mano de obra: toma unidad y monto de la tabla de tarifas. */
+    if (tipo === 'horas' && cambios.tarifaId != null) {
+      var mo = manoObraDe(cfg, cambios.tarifaId); delete cambios.tarifaId;
+      if (!mo) fail('validacion', 'Elige un concepto de mano de obra de la lista.');
+      if (p.tarifaId !== mo.id) {
+        diffs.push('personal: ' + (p.personal || D.ROLES_HORAS[p.rol]) + ' → ' + mo.concepto);
+        p.tarifaId = mo.id; p.personal = mo.concepto; p.unidad = mo.unidad; p.rol = rolDeConcepto(mo.concepto);
+        if (mo.unidad !== 'libre') { p.tarifa = mo.monto; delete cambios.tarifa; }
+      }
+    }
     Object.keys(cambios).forEach(function (k) {
       if (CAMPOS[tipo].indexOf(k) < 0) fail('validacion', 'El campo "' + k + '" no se puede editar.');
       var nuevo = cambios[k];
+      if (k === 'iva') {
+        nuevo = nuevo === true || nuevo === 'true' || nuevo === 'on' || nuevo === '1';
+        if (!!p.iva !== nuevo) { diffs.push('IVA: ' + (nuevo ? 'se agrega 16 %' : 'sin IVA')); p.iva = nuevo; }
+        return;
+      }
       if (NUM[k]) {
         nuevo = Number(nuevo);
         if (!isFinite(nuevo) || nuevo < 0 || ((k === 'cantidad' || k === 'horas' || k === 'personas' || k === 'dias') && nuevo === 0)) fail('validacion', 'Escribe un número válido mayor a cero en "' + k + '".');
         nuevo = round2(nuevo);
-      } else { nuevo = String(nuevo).trim(); if (!nuevo && k !== 'motivo' && k !== 'supuesto') fail('validacion', 'El campo "' + k + '" no puede quedar vacío.'); }
-      if (p[k] !== nuevo) {
-        if (k === 'precio' || k === 'tarifa') chk(puede(actor.rol, 'precio'));
+      } else { nuevo = String(nuevo == null ? '' : nuevo).trim(); if (!nuevo && !LIBRE[k]) fail('validacion', 'El campo "' + k + '" no puede quedar vacío.'); }
+      if ((p[k] == null ? '' : p[k]) !== nuevo) {
+        if ((k === 'precio' && !p.noCatalogado) || (k === 'tarifa' && p.unidad !== 'libre')) chk(puede(actor.rol, 'precio'));
         diffs.push(k + ': ' + p[k] + ' → ' + nuevo);
         p[k] = nuevo;
       }
@@ -618,10 +673,16 @@
     var extra = '';
     if (tipo === 'personal') extra = recalcViaticos(lev, cfg, actor, ts) ? ' Viáticos recalculados.' : '';
     recomputeEstado(lev);
+    if (tipo === 'horas') recalcPersonal(lev);
     log(lev, actor, 'Partida editada', (p.descripcion || p.concepto || p.rol) + ' (' + diffs.join('; ') + ').' + extra, ts);
     return { changed: true };
   }
 
+  function recalcPersonal(lev) {
+    var H = { tecnicos: 0, ayudantes: 0 };
+    lev.partidas.horas.forEach(function (h) { if (H[h.rol] != null) H[h.rol] += horasEq(h); });
+    lev.partidas.personal.forEach(function (p) { if (H[p.rol] != null) p.horas = H[p.rol]; });
+  }
   function recalcViaticos(lev, cfg, actor, ts) {
     var plan = planViaticos(lev.partidas.personal, lev.ubicacion, cfg), tocado = 0;
     plan.forEach(function (pl) {
@@ -636,7 +697,17 @@
     bloqueado(lev);
     var origen = datos.origen === 'similar' ? 'similar' : 'manual';
     var cat = catalogoMap(cfg), p;
-    if (tipo === 'materiales') {
+    if (tipo === 'materiales' && datos.base) {
+      var b = datos.base, secB = datos.seccion;
+      if (D.DISCIPLINAS.indexOf(secB) < 0) fail('validacion', 'Elige la disciplina de la partida.');
+      chk(puede(actor.rol, 'agregar', { seccion: secB, origen: origen }));
+      var qb = Number(datos.cantidad);
+      if (!isFinite(qb) || qb <= 0) fail('validacion', 'Escribe una cantidad mayor a cero.');
+      p = nuevaPartida('materiales', secB, { codigo: b.refId || 'BASE', refId: b.refId || null, descripcion: String(b.descripcion || '').trim(), modelo: b.modelo || '', marca: b.marca || '',
+        proveedor: b.proveedor || '', entrega: b.entrega || '', unidad: datos.unidad || 'pza', cantidad: round2(qb), precio: round2(b.precio), iva: !!datos.iva, motivo: datos.motivo || '' });
+      p.origen = origen;
+      lev.partidas.materiales.push(p);
+    } else if (tipo === 'materiales') {
       var c = cat[datos.codigo];
       var sec = c ? c.disciplina : datos.seccion;
       if (D.DISCIPLINAS.indexOf(sec) < 0) fail('validacion', 'Elige la disciplina de la partida.');
@@ -652,13 +723,19 @@
       if (!c) lev.supuestos.push({ id: uid('s'), tipo: 'faltante', seccion: sec, texto: 'Precio por definir de la partida agregada: ' + p.descripcion + '.', estado: 'abierto', resolucion: null });
     } else if (tipo === 'horas') {
       chk(puede(actor.rol, 'agregar', { seccion: datos.seccion, origen: origen }));
-      var hh = Number(datos.horas);
-      if (!D.ROLES_HORAS[datos.rol]) fail('validacion', 'Elige el rol.');
-      if (!isFinite(hh) || hh <= 0) fail('validacion', 'Escribe horas mayores a cero.');
+      var hh = Number(datos.horas), np = Number(datos.personas || 1);
+      var mo = datos.tarifaId ? manoObraDe(cfg, datos.tarifaId) : (D.ROLES_HORAS[datos.rol] ? tarifaPorRol(cfg, datos.rol) : null);
+      if (!mo) fail('validacion', 'Elige el personal de la lista de mano de obra.');
+      if (!isFinite(hh) || hh <= 0) fail('validacion', 'Escribe ' + (mo.unidad === 'dia' ? 'días' : 'horas') + ' mayores a cero.');
+      if (!isFinite(np) || np < 1) fail('validacion', 'La cantidad de personal debe ser 1 o más.');
       if (D.DISCIPLINAS.indexOf(datos.seccion) < 0) fail('validacion', 'Elige la disciplina.');
-      p = nuevaPartida('horas', datos.seccion, { rol: datos.rol, concepto: String(datos.concepto || D.ROLES_HORAS[datos.rol]).trim(), horas: Math.round(hh), tarifa: cfg.tarifas[datos.rol] });
+      var tf = mo.unidad === 'libre' ? Number(datos.tarifa) : mo.monto;
+      if (!isFinite(tf) || tf < 0) fail('validacion', 'Escribe el monto del servicio.');
+      p = nuevaPartida('horas', datos.seccion, { rol: rolDeConcepto(mo.concepto), concepto: String(datos.concepto || mo.concepto).trim(), tarifaId: mo.id, personal: mo.concepto, unidad: mo.unidad,
+        personas: Math.round(np), horas: round2(hh), tarifa: round2(tf) });
       p.origen = origen;
       lev.partidas.horas.push(p);
+      recalcPersonal(lev);
     } else if (tipo === 'viaticos') {
       chk(puede(actor.rol, 'agregar', { seccion: 'proyectos', origen: origen }));
       var cq = Number(datos.cantidad), tf = Number(datos.tarifa);
@@ -775,21 +852,73 @@
   function totales(lev) {
     var P = lev.partidas || { materiales: [], horas: [], personal: [], viaticos: [] };
     var T = { materiales: 0, horas: 0, viaticos: 0, total: 0, porSeccion: { controles: 0, automatizacion: 0, mecanica: 0, proyectos: 0 }, horasPorRol: { programacion: 0, diseno: 0, tecnicos: 0, ayudantes: 0 }, horasTotal: 0 };
-    P.materiales.forEach(function (p) { var i = p.cantidad * p.precio; T.materiales += i; T.porSeccion[p.seccion] += i; });
-    P.horas.forEach(function (p) { var i = p.horas * p.tarifa; T.horas += i; T.porSeccion[p.seccion] += i; T.horasPorRol[p.rol] += p.horas; T.horasTotal += p.horas; });
+    P.materiales.forEach(function (p) { var i = impMat(p); T.materiales += i; T.porSeccion[p.seccion] += i; });
+    P.horas.forEach(function (p) { var i = impHor(p), he = horasEq(p); T.horas += i; T.porSeccion[p.seccion] += i; if (T.horasPorRol[p.rol] != null) T.horasPorRol[p.rol] += he; T.horasTotal += he; });
     P.viaticos.forEach(function (p) { var i = p.cantidad * p.tarifa; T.viaticos += i; T.porSeccion.proyectos += i; });
     T.materiales = round2(T.materiales); T.horas = round2(T.horas); T.viaticos = round2(T.viaticos);
     T.total = round2(T.materiales + T.horas + T.viaticos);
     return T;
   }
 
+  /* ------------------------------------------------------------- precio de venta
+     Misma cascada que las hojas LM PARTIDA del Excel: cada % se aplica sobre la suma anterior
+     y se redondea hacia arriba a pesos. El descuento al cliente se resta al final, como en la hoja COTIZACION. */
+  var PASOS = [['ganancia', 'Ganancia'], ['riesgo', 'Factor de riesgo'], ['colchon', 'Colchón para descuento'], ['marketing', 'Marketing']];
+  var CLAVES_PRECIO = ['ganancia', 'riesgo', 'colchon', 'marketing', 'descuento'];
+  function parametrosPrecio(lev, cfg, empresa) {
+    var m = (cfg && cfg.margenes) || {}, e = empresa || {}, o = lev.precio || {};
+    var def = { ganancia: Number(m.ganancia) || 0, riesgo: Number(m.riesgo) || 0, colchon: Number(e.colchon) || 0, marketing: Number(e.marketing) || 0, descuento: 0 };
+    var fuente = { ganancia: 'general', riesgo: 'general', colchon: e.nombre ? 'empresa' : 'general', marketing: e.nombre ? 'empresa' : 'general', descuento: 'general' };
+    var out = { valores: {}, fuente: {}, defecto: def, cambio: {} };
+    CLAVES_PRECIO.forEach(function (k) {
+      if (o[k] && o[k].v != null) { out.valores[k] = Number(o[k].v); out.fuente[k] = 'cotizacion'; out.cambio[k] = o[k]; }
+      else { out.valores[k] = def[k]; out.fuente[k] = fuente[k]; }
+    });
+    return out;
+  }
+  function precioVenta(costo, valores) {
+    var suma = round2(costo), pasos = [];
+    PASOS.forEach(function (x, i) {
+      var pct = Number(valores[x[0]]) || 0, monto = round2(suma * pct / 100);
+      var nueva = i === 0 ? round2(suma + monto) : ceil0(suma + monto);
+      pasos.push({ id: x[0], label: x[1], pct: pct, monto: monto, suma: nueva });
+      suma = nueva;
+    });
+    var subtotal = suma, dpct = Number(valores.descuento) || 0, desc = round2(subtotal * dpct / 100), total = round2(subtotal - desc);
+    return { costo: round2(costo), pasos: pasos, subtotal: subtotal, descuentoPct: dpct, descuento: desc, total: total, utilidad: round2(total - costo), margenPct: total ? Math.round((total - costo) * 1000 / total) / 10 : 0 };
+  }
+  function precioDe(lev, cfg, empresa) {
+    if (lev.cotizacion && !lev.cotizacion.obsoleta && lev.cotizacion.precio) return lev.cotizacion.precio;
+    return precioVenta(totales(lev).total, parametrosPrecio(lev, cfg, empresa).valores);
+  }
+  function editarPrecio(lev, cambios, actor, ts) {
+    chk(puede(actor.rol, 'margen'));
+    if (lev.cotizacion && !lev.cotizacion.obsoleta) fail('estado', 'La cotización ya se generó con estos porcentajes. Gerencia debe reabrir la revisión para cambiarlos.');
+    lev.precio = lev.precio || {};
+    var diffs = [];
+    Object.keys(cambios).forEach(function (k) {
+      if (CLAVES_PRECIO.indexOf(k) < 0) fail('validacion', 'Porcentaje desconocido.');
+      var v = cambios[k];
+      if (v === null || v === '') { if (lev.precio[k]) { diffs.push(k + ': regresa al valor por defecto'); delete lev.precio[k]; } return; }
+      v = Number(v);
+      if (!isFinite(v) || v < 0 || v >= 100) fail('validacion', 'Escribe un porcentaje entre 0 y 99.99.');
+      v = round2(v);
+      if (!lev.precio[k] || lev.precio[k].v !== v) { diffs.push(k + ': ' + v + ' %'); lev.precio[k] = { v: v, por: actor.rol, en: iso(ts) }; }
+    });
+    if (!diffs.length) return { changed: false };
+    lev.actualizadoEn = iso(ts);
+    log(lev, actor, 'Porcentajes de precio', diffs.join('; '), ts);
+    return { changed: true };
+  }
+
   /* ------------------------------------------------------------------ cotización */
-  function folioDe(lev, ts, existentes) {
+  function folioDe(lev, ts, existentes, clave) {
     var base = norm(lev.cliente).replace(/\(.*?\)/g, '').replace(/[^a-z]/g, '').toUpperCase();
     var abbr = (base + 'XXX').slice(0, 3);
     var d = new Date(ts);
     var yy = String(d.getFullYear()).slice(2), mm = String(d.getMonth() + 1).padStart(2, '0'), dd = String(d.getDate()).padStart(2, '0');
-    var pref = 'PRO' + abbr + yy + mm + dd;
+    /* Con clave de empresa se usa el formato del Excel: CLAVE + AAMMDD + letra (ej. VIK260712A). */
+    var pref = clave ? String(clave).toUpperCase().replace(/[^A-Z0-9]/g, '') + yy + mm + dd : 'PRO' + abbr + yy + mm + dd;
     for (var i = 0; i < 26; i++) { var f = pref + String.fromCharCode(65 + i); if ((existentes || []).indexOf(f) < 0) return f; }
     return pref + 'Z';
   }
@@ -802,7 +931,7 @@
     return Math.max(1, (cfg.semanasSuministro || 0) + ing + Math.ceil(dias / 5));
   }
 
-  function generarCotizacion(lev, cfg, condiciones, existentes, actor, ts) {
+  function generarCotizacion(lev, cfg, condiciones, existentes, actor, ts, empresa) {
     chk(puede(actor.rol, 'cotizar'));
     if (!lev.procesado) fail('estado', 'Primero genera la propuesta del levantamiento.');
     if (!(lev.gerencia && lev.gerencia.confirmado)) fail('estado', 'Gerencia debe confirmar la propuesta final antes de generar la cotización.');
@@ -810,14 +939,17 @@
     var prev = lev.cotizacion;
     var cond = Object.assign({}, cfg.condiciones, { tiempoEntregaSemanas: tiempoEntregaSemanas(lev, cfg) }, condiciones || {});
     lev.cotizacion = {
-      folio: prev ? prev.folio : folioDe(lev, ts, existentes), revision: prev ? prev.revision + 1 : 1,
+      folio: prev ? prev.folio : folioDe(lev, ts, existentes, empresa && empresa.clave), revision: prev ? prev.revision + 1 : 1,
       generadaEn: iso(ts), generadaPor: actor.rol, obsoleta: false, enviada: null,
       condiciones: cond, textos: clone(cfg.textos),
       parametros: { iva: cfg.iva, polizaPct: cfg.polizaAnticipoPct, anticipoPct: cfg.anticipoPct },
       totales: totales(lev)
     };
+    var pp = parametrosPrecio(lev, cfg, empresa);
+    lev.cotizacion.precio = precioVenta(lev.cotizacion.totales.total, pp.valores);
+    lev.cotizacion.precio.valores = pp.valores;
     recomputeEstado(lev);
-    log(lev, actor, 'Cotización generada', 'Folio ' + lev.cotizacion.folio + ', revisión ' + lev.cotizacion.revision + ', total ' + money(lev.cotizacion.totales.total), ts);
+    log(lev, actor, 'Cotización generada', 'Folio ' + lev.cotizacion.folio + ', revisión ' + lev.cotizacion.revision + ', costo ' + money(lev.cotizacion.totales.total) + ', precio de venta ' + money(lev.cotizacion.precio.total), ts);
     return { changed: true };
   }
 
@@ -834,19 +966,20 @@
   }
 
   function costosCotizacion(lev) {
-    var c = lev.cotizacion, par = c.parametros, T = c.totales;
-    var anticipo = round2(T.total * par.anticipoPct / 100);
+    var c = lev.cotizacion, par = c.parametros, base = c.precio ? c.precio.total : c.totales.total;
+    var anticipo = round2(base * par.anticipoPct / 100);
     var poliza = round2(anticipo * par.polizaPct / 100);
-    return { total: T.total, poliza: poliza, totalPropuesta: round2(T.total + poliza), anticipo: anticipo };
+    return { total: base, poliza: poliza, totalPropuesta: round2(base + poliza), anticipo: anticipo };
   }
 
-  function cotizacionDoc(lev, cfg, foto) {
+  function cotizacionDoc(lev, cfg, foto, empresa) {
     var c = lev.cotizacion, borrador = !c || c.obsoleta;
-    var T = totales(lev);
+    var T = totales(lev), PV = c && !c.obsoleta && c.precio ? c.precio : precioVenta(T.total, parametrosPrecio(lev, cfg, empresa).valores);
     var cond = c ? c.condiciones : Object.assign({}, cfg.condiciones, { tiempoEntregaSemanas: tiempoEntregaSemanas(lev, cfg) });
     var tx = c ? c.textos : cfg.textos;
     var P = lev.partidas;
-    var costo = c ? costosCotizacion(lev) : (function () { var a = round2(T.total * cfg.anticipoPct / 100), p = round2(a * cfg.polizaAnticipoPct / 100); return { total: T.total, poliza: p, totalPropuesta: round2(T.total + p), anticipo: a }; })();
+    var costo = c && !c.obsoleta ? costosCotizacion(lev) : (function () { var a = round2(PV.total * cfg.anticipoPct / 100), p = round2(a * cfg.polizaAnticipoPct / 100); return { total: PV.total, poliza: p, totalPropuesta: round2(PV.total + p), anticipo: a }; })();
+    costo.subtotal = PV.subtotal; costo.descuentoPct = PV.descuentoPct; costo.descuento = PV.descuento;
     var secciones = [];
     D.DISCIPLINAS.forEach(function (d) {
       var items = (lev.disciplinas[d].alcance || []).slice();
@@ -866,15 +999,14 @@
     var fechaIso = c ? c.generadaEn : new Date().toISOString();
     return {
       borrador: borrador, folio: c ? c.folio : 'Borrador sin folio', revision: c ? c.revision : 0, fecha: fechaIso,
-      cliente: lev.cliente, planta: lev.planta, contacto: lev.contacto, titulo: lev.titulo, foto: foto || null,
+      cliente: lev.cliente, planta: lev.planta, contacto: lev.contacto, departamento: lev.departamento || '', correo: lev.correo || '', atendio: lev.atendio || null, titulo: lev.titulo, foto: foto || null,
       objetivo: 'Suministrar, programar e instalar ' + lev.titulo.charAt(0).toLowerCase() + lev.titulo.slice(1) + ' para ' + lev.cliente + (lev.planta ? ' en ' + lev.planta : '') + ', conforme al alcance descrito en este documento.',
       descripcion: lev.resumen,
       disciplinas: D.DISCIPLINAS.filter(function (d) { return lev.disciplinas[d].alcance.length || !/^Sin trabajos/.test(lev.disciplinas[d].explicacion); }).map(function (d) { return { titulo: D.SECCIONES[d].label, texto: lev.disciplinas[d].explicacion }; }),
       alcance: secciones.map(function (s, i) { return { num: String(i + 1), titulo: s.titulo, items: s.items }; }),
-      materiales: P.materiales.map(function (m) { return { seccion: D.SECCIONES[m.seccion].label, codigo: m.codigo, descripcion: m.descripcion, unidad: m.unidad, cantidad: m.cantidad, precio: m.precio, importe: round2(m.cantidad * m.precio) }; }),
-      materialesTotal: T.materiales,
+      materiales: P.materiales.map(function (m) { return { seccion: D.SECCIONES[m.seccion].label, codigo: m.codigo, descripcion: m.descripcion, modelo: m.modelo || '', marca: m.marca || '', unidad: m.unidad, cantidad: m.cantidad }; }),
       personal: perso,
-      viaticosTexto: T.viaticos > 0 ? ('Viáticos y viajes incluidos en el costo total: ' + money(T.viaticos) + ' para ' + personasTot + ' persona(s) en sitio durante ' + diasMax + ' día(s).') : 'No se incluyen viáticos ni viajes.',
+      viaticosTexto: T.viaticos > 0 ? ('Se incluyen viáticos y viajes para ' + personasTot + ' persona(s) en sitio durante ' + diasMax + ' día(s).') : 'No se incluyen viáticos ni viajes.',
       seguridad: tx.seguridad, responsabilidades: tx.responsabilidades, exclusiones: tx.exclusiones, entrega: tx.entrega, documentacion: tx.documentacion,
       supuestos: supuestos,
       costo: costo,
@@ -899,14 +1031,14 @@
     L.push('# Propuesta ' + d.folio + (d.revision > 1 ? ' (revisión ' + d.revision + ')' : ''));
     if (d.borrador) L.push('', '> BORRADOR. La propuesta aún no tiene la confirmación final de gerencia o la cotización no se ha generado.');
     L.push('', '**Cliente:** ' + d.cliente + (d.planta ? ' | **Planta:** ' + d.planta : ''), '**Proyecto:** ' + d.titulo, '**Fecha:** ' + fechaLarga(d.fecha));
-    if (d.contacto) L.push('**Contacto:** ' + d.contacto);
+    if (d.contacto) L.push('**Contacto:** ' + d.contacto + (d.departamento ? ' (' + d.departamento + ')' : '') + (d.correo ? ' · ' + d.correo : ''));
+    if (d.atendio) L.push('**Atendió:** ' + d.atendio.nombre + (d.atendio.email ? ' · ' + d.atendio.email : '') + (d.atendio.celular ? ' · ' + d.atendio.celular : ''));
     L.push('', '## Objetivo', '', d.objetivo, '', '## Descripción del equipo', '', d.descripcion);
     d.disciplinas.forEach(function (x) { L.push('', '**' + x.titulo + ':** ' + x.texto); });
     L.push('', '## Alcance');
     d.alcance.forEach(function (s) { L.push('', '### ' + s.num + '. ' + s.titulo, ''); s.items.forEach(function (i, k) { L.push('- ' + s.num + '.' + (k + 1) + ' ' + i); }); });
-    L.push('', '## Materiales', '', '| Sección | Código | Descripción | Cantidad | Unidad | P. unitario | Importe |', '|---|---|---|---:|---|---:|---:|');
-    d.materiales.forEach(function (m) { L.push('| ' + m.seccion + ' | ' + m.codigo + ' | ' + m.descripcion + ' | ' + m.cantidad + ' | ' + m.unidad + ' | ' + money(m.precio) + ' | ' + money(m.importe) + ' |'); });
-    L.push('| | | | | | **Total materiales** | **' + money(d.materialesTotal) + '** |');
+    L.push('', '## Materiales', '', '| Sección | Descripción | Modelo | Marca | Cantidad | Unidad |', '|---|---|---|---|---:|---|');
+    d.materiales.forEach(function (m) { L.push('| ' + m.seccion + ' | ' + m.descripcion + ' | ' + m.modelo + ' | ' + m.marca + ' | ' + m.cantidad + ' | ' + m.unidad + ' |'); });
     L.push('', '## Personal especializado', '', '| Rol | Horas | Personas | Días |', '|---|---:|---:|---:|');
     d.personal.forEach(function (p) { L.push('| ' + p.rol + ' | ' + p.horas + ' | ' + p.personas + ' | ' + p.dias + ' |'); });
     L.push('', d.viaticosTexto);
@@ -914,7 +1046,9 @@
     L.push('', '## Exclusiones', ''); d.exclusiones.forEach(function (x) { L.push('- ' + x); });
     L.push('', '## Entrega y aceptación', '', d.entrega, '', '## Documentación para usuario', '', d.documentacion);
     if (d.supuestos.length) { L.push('', '## Supuestos considerados', ''); d.supuestos.forEach(function (x) { L.push('- ' + x); }); }
-    L.push('', '## Costo de cotización', '', '> **Costo total:** ' + money(d.costo.total), '> **Póliza del anticipo:** ' + money(d.costo.poliza), '> **Costo total de la propuesta:** ' + money(d.costo.totalPropuesta), '>', '> Importes en pesos mexicanos (MXN) más IVA (' + Math.round(d.iva * 100) + '%).');
+    L.push('', '## Costo de cotización', '');
+    if (d.costo.descuento) L.push('> **Subtotal:** ' + money(d.costo.subtotal), '> **Descuento (' + d.costo.descuentoPct + ' %):** −' + money(d.costo.descuento));
+    L.push('> **Total:** ' + money(d.costo.total), '> **Póliza del anticipo:** ' + money(d.costo.poliza), '> **Costo total de la propuesta:** ' + money(d.costo.totalPropuesta), '>', '> Importes en pesos mexicanos (MXN) más IVA (' + Math.round(d.iva * 100) + '%).');
     L.push('', '## Condiciones comerciales', '', '| Concepto | Condición |', '|---|---|');
     d.condiciones.forEach(function (r) { L.push('| ' + r[0] + ' | ' + r[1] + ' |'); });
     L.push('', '## Garantía', '', d.garantia, '', '## Firmas', '', '| ' + d.firmas[0] + ' | ' + d.firmas[1] + ' |', '|---|---|', '| Nombre y firma: | Nombre y firma: |');
@@ -931,12 +1065,13 @@
     h.push('<header class="cot-portada">' + (d.foto ? '<img src="' + esc(d.foto) + '" alt="Imagen del proyecto">' : '<div class="cot-img" role="img" aria-label="Espacio para la imagen del proyecto">Imagen del proyecto</div>') +
       '<div><p class="cot-kicker">Propuesta comercial Solmei' + (d.borrador ? ' · BORRADOR' : '') + '</p><h1>' + esc(d.titulo) + '</h1>' +
       '<p class="cot-meta"><span>Folio <b class="mono">' + esc(d.folio) + '</b>' + (d.revision > 1 ? ' · rev. ' + d.revision : '') + '</span><span>' + esc(fechaLarga(d.fecha)) + '</span></p>' +
-      '<p class="cot-meta"><span>Cliente: <b>' + esc(d.cliente) + '</b></span>' + (d.planta ? '<span>Planta: ' + esc(d.planta) + '</span>' : '') + (d.contacto ? '<span>Contacto: ' + esc(d.contacto) + '</span>' : '') + '</p></div></header>');
+      '<p class="cot-meta"><span>Cliente: <b>' + esc(d.cliente) + '</b></span>' + (d.planta ? '<span>Planta: ' + esc(d.planta) + '</span>' : '') + (d.contacto ? '<span>Contacto: ' + esc(d.contacto) + (d.departamento ? ' (' + esc(d.departamento) + ')' : '') + '</span>' : '') + (d.correo ? '<span>' + esc(d.correo) + '</span>' : '') + '</p>' +
+      (d.atendio ? '<p class="cot-meta"><span>Atendió: <b>' + esc(d.atendio.nombre) + '</b></span>' + (d.atendio.email ? '<span>' + esc(d.atendio.email) + '</span>' : '') + (d.atendio.celular ? '<span>' + esc(d.atendio.celular) + '</span>' : '') + '</p>' : '') + '</div></header>');
     h.push('<section><h2>Objetivo</h2><p>' + esc(d.objetivo) + '</p></section>');
     h.push('<section><h2>Descripción del equipo</h2><p>' + esc(d.descripcion) + '</p>' + d.disciplinas.map(function (x) { return '<p><b>' + esc(x.titulo) + '.</b> ' + esc(x.texto) + '</p>'; }).join('') + '</section>');
     h.push('<section><h2>Alcance</h2>' + d.alcance.map(function (s) { return '<h3>' + esc(s.num) + '. ' + esc(s.titulo) + '</h3><ul class="num">' + s.items.map(function (i, k) { return '<li><span class="mono">' + esc(s.num + '.' + (k + 1)) + '</span> ' + esc(i) + '</li>'; }).join('') + '</ul>'; }).join('') + '</section>');
-    h.push('<section><h2>Materiales</h2>' + tabla(['Sección', 'Código', 'Descripción', 'Cant.', 'Unidad', 'P. unitario', 'Importe'],
-      d.materiales.map(function (m) { return [esc(m.seccion), '<span class="mono">' + esc(m.codigo) + '</span>', esc(m.descripcion), esc(m.cantidad), esc(m.unidad), esc(money(m.precio)), esc(money(m.importe))]; }).concat([['', '', '', '', '', '<b>Total materiales</b>', '<b>' + esc(money(d.materialesTotal)) + '</b>']]), [3, 5, 6]) + '</section>');
+    h.push('<section><h2>Materiales</h2>' + tabla(['Sección', 'Descripción', 'Modelo', 'Marca', 'Cant.', 'Unidad'],
+      d.materiales.map(function (m) { return [esc(m.seccion), esc(m.descripcion), esc(m.modelo), esc(m.marca), esc(m.cantidad), esc(m.unidad)]; }), [4]) + '</section>');
     h.push('<section><h2>Personal especializado</h2>' + tabla(['Rol', 'Horas', 'Personas', 'Días'], d.personal.map(function (p) { return [esc(p.rol), esc(p.horas), esc(p.personas), esc(p.dias)]; }), [1, 2, 3]) + '<p class="nota">' + esc(d.viaticosTexto) + '</p></section>');
     h.push('<section><h2>Condiciones de seguridad</h2><p>' + esc(d.seguridad) + '</p></section>');
     h.push('<section><h2>Responsabilidades del cliente</h2><ul>' + d.responsabilidades.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></section>');
@@ -944,7 +1079,7 @@
     h.push('<section><h2>Entrega y aceptación</h2><p>' + esc(d.entrega) + '</p></section>');
     h.push('<section><h2>Documentación para usuario</h2><p>' + esc(d.documentacion) + '</p></section>');
     if (d.supuestos.length) h.push('<section><h2>Supuestos considerados</h2><ul>' + d.supuestos.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></section>');
-    h.push('<section><h2>Costo de cotización</h2><div class="cot-costo" role="group" aria-label="Costo de cotización"><div><span>Costo total</span><b>' + esc(money(d.costo.total)) + '</b></div><div><span>Póliza del anticipo</span><b>' + esc(money(d.costo.poliza)) + '</b></div><div class="tot"><span>Costo total de la propuesta</span><b>' + esc(money(d.costo.totalPropuesta)) + '</b></div><p>Importes en pesos mexicanos (MXN) más IVA (' + Math.round(d.iva * 100) + '%).</p></div></section>');
+    h.push('<section><h2>Costo de cotización</h2><div class="cot-costo" role="group" aria-label="Costo de cotización">' + (d.costo.descuento ? '<div><span>Subtotal</span><b>' + esc(money(d.costo.subtotal)) + '</b></div><div><span>Descuento (' + esc(d.costo.descuentoPct) + ' %)</span><b>−' + esc(money(d.costo.descuento)) + '</b></div>' : '') + '<div><span>Total</span><b>' + esc(money(d.costo.total)) + '</b></div><div><span>Póliza del anticipo</span><b>' + esc(money(d.costo.poliza)) + '</b></div><div class="tot"><span>Costo total de la propuesta</span><b>' + esc(money(d.costo.totalPropuesta)) + '</b></div><p>Importes en pesos mexicanos (MXN) más IVA (' + Math.round(d.iva * 100) + '%).</p></div></section>');
     h.push('<section><h2>Condiciones comerciales</h2>' + tabla(['Concepto', 'Condición'], d.condiciones.map(function (r) { return ['<b>' + esc(r[0]) + '</b>', esc(r[1])]; })) + '</section>');
     h.push('<section><h2>Garantía</h2><p>' + esc(d.garantia) + '</p></section>');
     h.push('<section class="firmas"><h2>Firmas</h2><div>' + d.firmas.map(function (f) { return '<div class="firma"><span class="linea"></span><p>' + esc(f) + '</p><p class="nota">Nombre y firma</p></div>'; }).join('') + '</div></section>');
@@ -952,26 +1087,35 @@
     var body = h.join('\n');
     if (!standalone) return body;
     return '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>' + esc(d.folio) + '</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>' +
-      'body{font:14px/1.5 system-ui,sans-serif;color:#14202b;max-width:860px;margin:24px auto;padding:0 20px}h1{font-size:26px;margin:.2em 0}h2{font-size:17px;border-bottom:2px solid #0f6b8f;padding-bottom:4px;margin-top:28px}h3{font-size:14px}' +
+      'body{font:14px/1.5 system-ui,sans-serif;color:#14202b;max-width:860px;margin:24px auto;padding:0 20px}h1{font-size:26px;margin:.2em 0}h2{font-size:17px;border-bottom:2px solid #7b1e2e;padding-bottom:4px;margin-top:28px}h3{font-size:14px}' +
       'table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #c9d1d8;padding:6px 8px;text-align:left;vertical-align:top}th{background:#eef2f5}.n{text-align:right}.mono{font-family:ui-monospace,monospace}' +
-      '.cot-img{height:160px;background:#eef2f5;display:flex;align-items:center;justify-content:center;color:#5c6b78;margin-bottom:12px}.cot-portada img{max-width:100%;max-height:260px}.cot-kicker{color:#0f6b8f;font-weight:600}.cot-meta span{margin-right:16px}' +
+      '.cot-img{height:160px;background:#eef2f5;display:flex;align-items:center;justify-content:center;color:#5c6b78;margin-bottom:12px}.cot-portada img{max-width:100%;max-height:260px}.cot-kicker{color:#7b1e2e;font-weight:600}.cot-meta span{margin-right:16px}' +
       '.cot-costo{border:2px solid #14202b;padding:14px 18px;max-width:460px}.cot-costo div{display:flex;justify-content:space-between;padding:4px 0}.cot-costo .tot{border-top:1px solid #14202b;font-size:16px;margin-top:6px;padding-top:8px}.cot-costo p{font-size:12px;margin:8px 0 0}' +
       '.firmas>div{display:flex;gap:48px;margin-top:48px}.firma{flex:1;text-align:center}.linea{display:block;border-top:1px solid #14202b;margin-bottom:6px}.nota{color:#5c6b78;font-size:12px}ul.num{list-style:none;padding-left:0}' +
       '@media print{body{margin:0}}</style></head><body>' + body + '</body></html>';
   }
 
   /* -------------------------------------------------------------- hoja de Excel */
-  function excelSheets(lev, cfg) {
+  function excelSheets(lev, cfg, empresa) {
     var P = lev.partidas, T = totales(lev), S = {};
     var estado = (D.ESTADOS.filter(function (e) { return e.id === lev.estado; })[0] || {}).label || lev.estado;
-    var matRows = [['Sección', 'Código', 'Descripción', 'Unidad', 'Cantidad', 'Precio unitario (MXN)', 'Importe (MXN)', 'Estado', 'Origen']];
-    P.materiales.forEach(function (m, i) { matRows.push([D.SECCIONES[m.seccion].label, m.codigo, m.descripcion, m.unidad, m.cantidad, m.precio, { t: 'n', f: 'E' + (i + 2) + '*F' + (i + 2), v: round2(m.cantidad * m.precio) }, m.confirmada ? 'Confirmada' : 'Por confirmar', m.origen]); });
+    var matRows = [['Sección', 'Código', 'Descripción', 'Modelo', 'Marca', 'Proveedor', 'Unidad', 'Cantidad', 'Precio unitario (MXN)', 'IVA', 'Importe (MXN)', 'Tiempo de entrega', 'Estado', 'Origen']];
+    P.materiales.forEach(function (m, i) {
+      var r = i + 2;
+      matRows.push([D.SECCIONES[m.seccion].label, m.codigo, m.descripcion, m.modelo || '', m.marca || '', m.proveedor || '', m.unidad, m.cantidad, m.precio, m.iva ? 1.16 : 1,
+        { t: 'n', f: 'H' + r + '*I' + r + '*J' + r, v: round2(impMat(m)) }, m.entrega || '', m.confirmada ? 'Confirmada' : 'Por confirmar', m.origen]);
+    });
     var nm = P.materiales.length;
-    matRows.push(['', '', '', '', '', 'Total materiales', { t: 'n', f: nm ? 'SUM(G2:G' + (nm + 1) + ')' : '0', v: T.materiales }, '', '']);
-    var horRows = [['Sección', 'Rol', 'Concepto', 'Horas', 'Tarifa por hora (MXN)', 'Importe (MXN)', 'Estado']];
-    P.horas.forEach(function (x, i) { horRows.push([D.SECCIONES[x.seccion].label, D.ROLES_HORAS[x.rol], x.concepto, x.horas, x.tarifa, { t: 'n', f: 'D' + (i + 2) + '*E' + (i + 2), v: round2(x.horas * x.tarifa) }, x.confirmada ? 'Confirmada' : 'Por confirmar']); });
+    matRows.push(['', '', '', '', '', '', '', '', '', 'Total materiales', { t: 'n', f: nm ? 'SUM(K2:K' + (nm + 1) + ')' : '0', v: T.materiales }, '', '', '']);
+    var U = { dia: 'Días', hora: 'Horas', libre: 'Monto' };
+    var horRows = [['Sección', 'Actividad', 'Personal', 'Unidad', 'Cant. personal', 'Días/Horas', 'Monto (MXN)', 'Importe (MXN)', 'Estado']];
+    P.horas.forEach(function (x, i) {
+      var r = i + 2;
+      horRows.push([D.SECCIONES[x.seccion].label, x.concepto, x.personal || D.ROLES_HORAS[x.rol], U[x.unidad] || 'Horas', x.personas || 1, x.horas, x.tarifa,
+        { t: 'n', f: 'E' + r + '*F' + r + '*G' + r, v: round2(impHor(x)) }, x.confirmada ? 'Confirmada' : 'Por confirmar']);
+    });
     var nh = P.horas.length;
-    horRows.push(['', '', 'Total horas', { t: 'n', f: nh ? 'SUM(D2:D' + (nh + 1) + ')' : '0', v: T.horasTotal }, 'Total (MXN)', { t: 'n', f: nh ? 'SUM(F2:F' + (nh + 1) + ')' : '0', v: T.horas }, '']);
+    horRows.push(['', '', '', '', '', '', 'Total mano de obra', { t: 'n', f: nh ? 'SUM(H2:H' + (nh + 1) + ')' : '0', v: T.horas }, '']);
     var perRows = [['Rol', 'Personas en sitio', 'Días en sitio', 'Horas del rol', 'Estado']];
     P.personal.forEach(function (x) { perRows.push([D.ROLES_HORAS[x.rol], x.personas, x.dias, x.horas, x.confirmada ? 'Confirmada' : 'Por confirmar']); });
     var viaRows = [['Concepto', 'Unidad', 'Cantidad', 'Tarifa (MXN)', 'Importe (MXN)', 'Supuesto', 'Estado']];
@@ -980,20 +1124,34 @@
     viaRows.push(['', '', '', 'Total viáticos', { t: 'n', f: nv ? 'SUM(E2:E' + (nv + 1) + ')' : '0', v: T.viaticos }, '', '']);
     var supRows = [['Tipo', 'Sección', 'Texto', 'Estado', 'Resolución']];
     (lev.supuestos || []).forEach(function (s) { supRows.push([s.tipo === 'faltante' ? 'Dato faltante' : 'Supuesto', s.seccion === 'general' ? 'General' : D.SECCIONES[s.seccion].label, s.texto, s.estado === 'resuelto' ? 'Resuelto' : 'Abierto', s.resolucion || '']); });
+
+    /* Hoja Precio: misma cascada del Excel, con fórmulas. */
+    var PV = precioDe(lev, cfg, empresa), vals = (lev.cotizacion && !lev.cotizacion.obsoleta && lev.cotizacion.precio && lev.cotizacion.precio.valores) || parametrosPrecio(lev, cfg, empresa).valores;
+    var pre = [['Concepto', '%', 'Monto (MXN)', 'Suma (MXN)'],
+      ['Costo directo (materiales + mano de obra + viáticos)', '', '', { t: 'n', f: 'Materiales!K' + (nm + 2) + '+\'Mano de obra\'!H' + (nh + 2) + '+Viáticos!E' + (nv + 2), v: T.total }]];
+    PV.pasos.forEach(function (x, i) {
+      var r = i + 3, prev = 'D' + (r - 1);
+      pre.push([x.label, x.pct / 100, { t: 'n', f: prev + '*B' + r, v: x.monto }, { t: 'n', f: i === 0 ? prev + '+C' + r : 'ROUNDUP(' + prev + '+C' + r + ',0)', v: x.suma }]);
+    });
+    var rs = PV.pasos.length + 3;
+    pre.push(['Subtotal (precio de venta)', '', '', { t: 'n', f: 'D' + (rs - 1), v: PV.subtotal }]);
+    pre.push(['Descuento al cliente', (vals.descuento || 0) / 100, { t: 'n', f: 'D' + rs + '*B' + (rs + 1), v: PV.descuento }, '']);
+    pre.push(['Total (más IVA)', '', '', { t: 'n', f: 'D' + rs + '-C' + (rs + 1), v: PV.total }]);
+    pre.push([]);
+    pre.push(['Utilidad sobre el costo', '', '', { t: 'n', f: 'D' + (rs + 2) + '-D2', v: PV.utilidad }]);
+
     var resRows = [
-      ['Levantamiento', lev.numero || lev.id], ['Cliente', lev.cliente], ['Planta', lev.planta], ['Proyecto', lev.titulo], ['Estado', estado],
-      ['Folio de cotización', lev.cotizacion ? lev.cotizacion.folio : 'Sin generar'], ['Exportado', new Date().toLocaleString('es-MX')], [],
+      ['Levantamiento', lev.numero || lev.id], ['Cliente', lev.cliente], ['Contacto', lev.contacto || ''], ['Planta', lev.planta], ['Proyecto', lev.titulo], ['Estado', estado],
+      ['Folio de cotización', lev.cotizacion ? lev.cotizacion.folio : 'Sin generar'], ['Atendió', lev.atendio ? lev.atendio.nombre : ''], ['Exportado', new Date().toLocaleString('es-MX')],
+      ['Aviso', (lev.gerencia && lev.gerencia.confirmado) ? '' : 'BORRADOR: la propuesta aún no tiene confirmación final de gerencia.'], [],
       ['Concepto', 'Importe (MXN)'],
-      ['Materiales', { t: 'n', f: 'Materiales!G' + (nm + 2), v: T.materiales }],
-      ['Horas de ingeniería e instalación', { t: 'n', f: 'Horas!F' + (nh + 2), v: T.horas }],
+      ['Materiales', { t: 'n', f: 'Materiales!K' + (nm + 2), v: T.materiales }],
+      ['Mano de obra', { t: 'n', f: '\'Mano de obra\'!H' + (nh + 2), v: T.horas }],
       ['Viáticos y viajes', { t: 'n', f: 'Viáticos!E' + (nv + 2), v: T.viaticos }],
-      ['Costo total (más IVA)', { t: 'n', f: 'SUM(B10:B12)', v: T.total }]
+      ['Costo directo', { t: 'n', f: 'SUM(B13:B15)', v: T.total }],
+      ['Precio de venta (más IVA)', { t: 'n', f: 'Precio!D' + (rs + 2), v: PV.total }]
     ];
-    if (!(lev.gerencia && lev.gerencia.confirmado)) resRows.splice(6, 0, ['Aviso', 'BORRADOR: la propuesta aún no tiene confirmación final de gerencia.']);
-    S['Resumen'] = resRows; S['Materiales'] = matRows; S['Horas'] = horRows; S['Personal'] = perRows; S['Viáticos'] = viaRows; S['Supuestos'] = supRows;
-    if (!(lev.gerencia && lev.gerencia.confirmado)) { /* la fila de aviso desplaza una fila: reajustar referencias */
-      S['Resumen'][10][1].f = 'Materiales!G' + (nm + 2); S['Resumen'][11][1].f = 'Horas!F' + (nh + 2); S['Resumen'][12][1].f = 'Viáticos!E' + (nv + 2); S['Resumen'][13][1].f = 'SUM(B11:B13)';
-    }
+    S['Resumen'] = resRows; S['Precio'] = pre; S['Materiales'] = matRows; S['Mano de obra'] = horRows; S['Personal'] = perRows; S['Viáticos'] = viaRows; S['Supuestos'] = supRows;
     return S;
   }
 
@@ -1084,7 +1242,8 @@
     confirmarPartida: confirmarPartida, confirmarSeccion: confirmarSeccion, resolverSupuesto: resolverSupuesto, reabrirSupuesto: reabrirSupuesto,
     confirmarFinal: confirmarFinal, reabrir: reabrir, generarCotizacion: generarCotizacion, marcarEnviada: marcarEnviada,
     recomputeEstado: recomputeEstado, recalcViaticos: recalcViaticos, listaPartidas: listaPartidas, faltantesAbiertos: faltantesAbiertos, log: log,
-    totales: totales, costosCotizacion: costosCotizacion, cotizacionDoc: cotizacionDoc, docToMarkdown: docToMarkdown, docToHTML: docToHTML, excelSheets: excelSheets,
+    totales: totales, costosCotizacion: costosCotizacion, impMat: impMat, impHor: impHor, horasEq: horasEq, rolDeConcepto: rolDeConcepto, manoObraDe: manoObraDe,
+    parametrosPrecio: parametrosPrecio, precioVenta: precioVenta, precioDe: precioDe, editarPrecio: editarPrecio, PASOS_PRECIO: PASOS, IVA_F: IVA_F, cotizacionDoc: cotizacionDoc, docToMarkdown: docToMarkdown, docToHTML: docToHTML, excelSheets: excelSheets,
     pendientesPara: pendientesPara, alertas: alertas, metricas: metricas, similares: similares, tiempoEntregaSemanas: tiempoEntregaSemanas, folioDe: folioDe
   };
 });

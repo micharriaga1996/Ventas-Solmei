@@ -45,8 +45,13 @@
   };
 
   /* ------------------------------------------------------------------- almacenamiento */
+  /* Valores reales de datos/base.json: quedan entre los de ejemplo del código y los guardados en la nube. */
+  App.BASE_CFG = null;
   function mergeCfg(saved) {
     var def = E.clone(D.CONFIG_DEFAULT), out = def;
+    if (saved !== undefined) S._cfgGuardada = saved;
+    saved = S._cfgGuardada;
+    if (App.BASE_CFG) Object.keys(App.BASE_CFG).forEach(function (k) { def[k] = E.clone(App.BASE_CFG[k]); });
     if (!saved) return out;
     Object.keys(saved).forEach(function (k) {
       if (k === 'seeded') return;
@@ -250,6 +255,100 @@
     }).catch(function () { });
   };
 
+
+  /* ------------------------------------------------- catálogos: empresas, contactos, personal y base de precios
+     La lista inicial sale de datos/base.json (generado desde el Excel). Cada alta o cambio se guarda como un
+     documento por elemento en la nube y tiene prioridad sobre el archivo. Nada de esto vive en el código. */
+  var CAT_TIPOS = ['empresas', 'contactos', 'personal'];
+  S.cat = { empresas: {}, contactos: {}, personal: {} };
+  S.catDb = { empresas: {}, contactos: {}, personal: {} };
+  S.datos = { base: 'cargando', materiales: 'cargando' };
+  S.mat = null;
+  function porId(arr) { var o = {}; (arr || []).forEach(function (x) { if (x && x.id) o[x.id] = x; }); return o; }
+  function getJSON(url) {
+    if (typeof fetch !== 'function') return Promise.reject(new Error('sin fetch'));
+    return fetch(url, { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+  }
+  App.cargarDatos = function () {
+    getJSON('datos/base.json').then(function (b) {
+      S.cat.empresas = porId(b.empresas); S.cat.contactos = porId(b.contactos); S.cat.personal = porId(b.personal);
+      App.BASE_CFG = {};
+      if (b.manoObra) App.BASE_CFG.manoObra = b.manoObra;
+      if (b.viaticos) App.BASE_CFG.viaticosLista = b.viaticos;
+      if (b.transporte) App.BASE_CFG.transporteLista = b.transporte;
+      if (b.margenes) App.BASE_CFG.margenes = b.margenes;
+      if (b.aumento2027 != null) App.BASE_CFG.aumento2027 = b.aumento2027;
+      S.cfg = mergeCfg(); S.datos.base = 'ok'; S.datos.generado = b.generado || '';
+      App.ui.render();
+    }).catch(function () { S.datos.base = 'sin-datos'; App.ui.render(); });
+    getJSON('datos/materiales.json').then(function (m) {
+      var C = m.campos, idx = {}; C.forEach(function (c, i) { idx[c] = i; });
+      S.mat = { categorias: m.categorias || [], filas: m.filas.map(function (f) {
+        var o = {}; C.forEach(function (c, i) { o[c] = f[i]; }); o.cat = (m.categorias || [])[o.categoria] || '';
+        o._t = E.norm([o.id, o.descripcion, o.modelo, o.marca, o.proveedor, o.clientes].join(' ')); return o; }) };
+      S.datos.materiales = 'ok'; App.ui.render();
+    }).catch(function () { S.datos.materiales = 'sin-datos'; App.ui.render(); });
+  };
+  App.lista = function (tipo, todos) {
+    var m = Object.assign({}, S.cat[tipo], S.catDb[tipo]);
+    return Object.keys(m).map(function (k) { return m[k]; }).filter(function (x) { return todos || x.activo !== false; })
+      .sort(function (a, b) { return E.norm(a.nombre).replace(/^ing\.? /, '').localeCompare(E.norm(b.nombre).replace(/^ing\.? /, '')); });
+  };
+  App.item = function (tipo, id) { return id ? (S.catDb[tipo][id] || S.cat[tipo][id] || null) : null; };
+  App.contactosDe = function (empresaId) { return App.lista('contactos').filter(function (c) { return c.empresaId === empresaId; }); };
+  App.empresaDe = function (lev) {
+    if (!lev) return null;
+    var e = App.item('empresas', lev.empresaId);
+    if (e) return e;
+    var n = E.norm(lev.cliente);
+    return App.lista('empresas', true).filter(function (x) { return E.norm(x.nombre) === n; })[0] || null;
+  };
+  App.guardarCat = function (tipo, obj) {
+    obj = E.clone(obj); obj.actualizadoEn = new Date(now()).toISOString(); obj.actualizadoPor = S.role;
+    S.catDb[tipo][obj.id] = obj; App.ui.render();
+    if (!S.db) return Promise.resolve(true);
+    if (S.readOnly) { avisoLectura(); return Promise.resolve(false); }
+    return enqueue(tipo + '/' + obj.id, function () { return S.db.doc(tipo + '/' + obj.id).set(obj); }).then(function () { return true; }, function (e) {
+      App.toast('No se pudo guardar en la nube (' + ((e && (e.code || e.message)) || 'error') + ').', 'error'); return false;
+    });
+  };
+  App.escucharCatalogos = function (db) {
+    CAT_TIPOS.forEach(function (t) {
+      db.collection(t).onSnapshot(function (snap) {
+        if (snap.metadata && snap.metadata.fromCache && snap.empty) return;
+        var o = {}; snap.docs.forEach(function (d) { o[d.id] = Object.assign({}, d.data(), { id: d.id }); });
+        S.catDb[t] = o; App.ui.render();
+      }, function () { });
+    });
+  };
+  /* Precio del material según el año elegido en Configuración. */
+  App.precioMat = function (m) {
+    if (Number(S.cfg.anioPrecio) !== 2027) return m.precio2026;
+    var pct = m.pctEspecifico != null ? m.pctEspecifico : (Number(S.cfg.aumento2027) || 0);
+    return E.round2(m.precio2026 * (1 + pct / 100));
+  };
+  App.buscarMat = function (q, cat, limite) {
+    if (!S.mat) return [];
+    var w = E.norm(q).trim().split(/\s+/).filter(Boolean), out = [];
+    for (var i = 0; i < S.mat.filas.length && out.length < (limite || 50); i++) {
+      var m = S.mat.filas[i];
+      if (cat != null && cat !== '' && String(m.categoria) !== String(cat)) continue;
+      if (w.every(function (p) { return m._t.indexOf(p) >= 0; })) out.push(m);
+    }
+    return out;
+  };
+  App.opcionesMat = function (id) { return S.mat ? S.mat.filas.filter(function (m) { return m.id === id; }) : []; };
+  /* Sugerencias de la base para una partida genérica de la propuesta: palabras clave de su descripción. */
+  App.sugerirMat = function (texto, limite) {
+    if (!S.mat) return [];
+    var stop = { de: 1, con: 1, para: 1, por: 1, el: 1, la: 1, los: 1, las: 1, y: 1, en: 1, a: 1, un: 1, una: 1, hasta: 1, del: 1, pza: 1, lote: 1 };
+    var w = E.norm(texto).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(function (p) { return p.length > 2 && !stop[p]; }).slice(0, 6);
+    if (!w.length) return [];
+    return S.mat.filas.map(function (m) { var n = 0; w.forEach(function (p) { if (m._t.indexOf(p) >= 0) n++; }); return { m: m, n: n }; })
+      .filter(function (x) { return x.n >= Math.min(2, w.length); }).sort(function (a, b) { return b.n - a.n || b.m.veces - a.m.veces; })
+      .slice(0, limite || 8).map(function (x) { return x.m; });
+  };
+
   /* ---------------------------------------------------------------------- datos de ejemplo */
   App.buildSeeds = function (cfg, tnow) {
     var H = 3600000, DAY = 24 * H;
@@ -337,6 +436,7 @@
     S.levs = App.buildSeeds(S.cfg, now()); sortLevs(); S.cargando = false; App.ui.render();
   }
   App.boot = function () {
+    App.cargarDatos();
     var timerMem = setTimeout(function () { if (S.cargando) { cargarMemoria(); } }, 1600);
     App.cap('user').then(function (u) {
       if (!u || !u.can) return;
@@ -345,6 +445,7 @@
     App.cap('db').then(function (db) {
       if (!db) { clearTimeout(timerMem); S.storage = 'memoria'; cargarMemoria(); return; }
       S.db = db; S.storage = 'conectando';
+      App.escucharCatalogos(db);
       var gotL = false, gotC = false;
       var timer = setTimeout(function () {
         if (!(gotL && gotC)) { S.storage = 'sin-conexion'; cargarMemoria(); App.ui.render(); }

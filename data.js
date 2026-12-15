@@ -116,6 +116,33 @@
     lineaBaseHoras: null,
     metaHoras: null,
     tarifas: { programacion: 950, diseno: 850, tecnicos: 650, ayudantes: 350 },
+    /* Valores de ejemplo. Los reales salen de datos/base.json (generado desde el Excel, fuera de git) y de Configuración. */
+    margenes: { ganancia: 30, riesgo: 10 },
+    aumento2027: 3.9,
+    anioPrecio: 2026,
+    manoObra: [
+      { id: 'tecnico-en-planta', concepto: 'Técnico en planta', monto: 2000, unidad: 'dia' },
+      { id: 'ayudante-planta', concepto: 'Ayudante planta', monto: 700, unidad: 'dia' },
+      { id: 'tecnico-en-taller-solmei', concepto: 'Técnico en taller', monto: 1200, unidad: 'dia' },
+      { id: 'ayudante-en-taller-solmei', concepto: 'Ayudante en taller', monto: 500, unidad: 'dia' },
+      { id: 'horas-de-programacion-en-taller-solmei', concepto: 'Horas de programación en taller', monto: 1000, unidad: 'hora' },
+      { id: 'horas-de-programacion-en-planta', concepto: 'Horas de programación en planta', monto: 1000, unidad: 'hora' },
+      { id: 'horas-de-programacion-urgentes', concepto: 'Horas de programación urgentes', monto: 1500, unidad: 'hora' },
+      { id: 'horas-de-diseno', concepto: 'Horas de diseño', monto: 350, unidad: 'hora' },
+      { id: 'servicios-terciarios', concepto: 'Servicios terciarios', monto: 1, unidad: 'libre' }
+    ],
+    viaticosLista: [
+      { id: 'comida-slp', concepto: 'Viáticos por persona por comida (local)', monto: 350, unidad: 'persona-dia' },
+      { id: 'foraneo', concepto: 'Viáticos por persona por día foráneo', monto: 650, unidad: 'persona-dia' },
+      { id: 'hotel', concepto: 'Hotel', monto: 1300, unidad: 'persona-noche' }
+    ],
+    transporteLista: [
+      { id: 'km', concepto: 'Kilometraje taller a planta (km redondo)', monto: 5, unidad: 'km' },
+      { id: 'local-1t', concepto: 'Transporte de material local (1 tonelada)', monto: 1200, unidad: 'viaje' },
+      { id: 'local-35t', concepto: 'Transporte de material local (3.5 toneladas)', monto: 1800, unidad: 'viaje' },
+      { id: 'foraneo', concepto: 'Transporte de material foráneo', monto: 0, unidad: 'viaje' },
+      { id: 'especial', concepto: 'Equipo especial', monto: 0, unidad: 'viaje' }
+    ],
     viaticos: { alimentos: 600, hospedaje: 1500, transporteLocal: 350, viajeRedondo: 3800 },
     precios: {},
     condiciones: {

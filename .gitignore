@@ -1,2 +1,4 @@
 *.zip
 .DS_Store
+datos/
+__pycache__/

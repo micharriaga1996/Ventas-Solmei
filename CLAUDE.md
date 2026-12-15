@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Qué es
 
-"Asistente de cotización Solmei": app web de una sola página, sin build ni dependencias npm, pensada para publicarse como artifact de Claude. Convierte un levantamiento técnico (notas, PDF, fotos) en una propuesta de alcance, materiales y horas; ingeniería la revisa por sección, gerencia la confirma y se genera la cotización (HTML, Markdown, Excel). Todo el texto de la interfaz está en español de México. Precios, clientes e históricos de `data.js` son ejemplos inventados.
+"Asistente de cotización Solmei": app web de una sola página, sin build ni dependencias npm, pensada para publicarse como artifact de Claude. Convierte un levantamiento técnico (notas, PDF, fotos) en una propuesta de alcance, materiales y horas; ingeniería la revisa por sección, gerencia la confirma y se genera la cotización (HTML, Markdown, Excel). Todo el texto de la interfaz está en español de México. Precios, clientes e históricos de `data.js` son ejemplos inventados. Los datos reales (clientes, personal, tarifas, base de precios) viven en `datos/`, que está en `.gitignore` porque el repositorio es público.
 
 ## Comandos
 
@@ -24,7 +24,7 @@ Scripts clásicos (sin módulos) cargados en este orden por `index.html`; cada u
 2. `engine.js` → `window.Engine`: reglas de negocio como funciones puras que mutan el objeto levantamiento. Hace de "backend". Toda regla nueva de permisos, estados o totales va aquí, no en la UI.
 3. SheetJS desde CDN (`XLSX`), usado solo para exportar Excel en `ui2.js`.
 4. `core.js` → `window.App` y el estado global `App.S`: persistencia, arranque, llamadas a IA, descargas.
-5. `ui1.js` (estructura, dashboard, lista, formulario, común de ingeniería, actividad, configuración) y `ui2.js` (detalle del levantamiento, modales, cotización, eventos). `ui2.js` llama `App.boot()` al final.
+5. `ui1.js` (estructura, dashboard, lista, formulario, común de ingeniería, actividad, configuración), `ui3.js` (clientes, base de precios, selector de materiales, mano de obra, viáticos y pestaña Precio; registra `ui.extA`/`ui.extF`, que `ui2.js` copia a sus mapas) y `ui2.js` (detalle del levantamiento, modales, cotización, eventos). `ui2.js` llama `App.boot()` al final.
 
 ### Flujo de datos
 
@@ -63,3 +63,15 @@ Scripts clásicos (sin módulos) cargados en este orden por `index.html`; cada u
 - Escapa todo texto dinámico con `E.esc` antes de concatenarlo en HTML.
 - Dinero con `E.money` y redondeo con `E.round2`; fechas con `App.fmtFecha` y `App.fmtDia` (locale `es-MX`).
 - Textos para el usuario y prompts de IA en español, sin guiones largos.
+
+## Datos reales (`datos/`, fuera de git)
+
+- Se generan desde los Excel de Solmei: `python3 -I herramientas/importar_excel.py Base_de_precios.xlsx LM_Y_COT.xlsm datos`. Salen `datos/base.json` (empresas con clave, marketing y colchón; contactos; personal; mano de obra; viáticos; transporte; márgenes) y `datos/materiales.json` (base de precios 2026).
+- `App.cargarDatos()` (`core.js`) los lee al arrancar. Si no existen, la app usa los ejemplos de `data.js`. Al publicar el artifact se suben como archivos del artifact; nunca se suben a GitHub.
+- Altas y cambios de empresas, contactos y personal se guardan en la db (`empresas/{id}`, `contactos/{id}`, `personal/{id}`) y se sobreponen a `base.json` por id.
+
+## Precio de venta (engine.js)
+
+Misma cascada que las hojas LM PARTIDA: costo directo (materiales con IVA opcional × 1.16 por partida + mano de obra + viáticos) → + ganancia (30 %, sin redondeo) → + factor de riesgo (10 %) → + colchón para descuento (% de la empresa) → + marketing (% de la empresa), cada paso con ROUNDUP a pesos. Al final se resta el descuento al cliente (hoja COTIZACIÓN). `parametrosPrecio` resuelve cada % en orden general → empresa → cambio en la cotización (`lev.precio`); `editarPrecio` exige el permiso `margen` (Aplicaciones y Gerencia). La cotización guarda el precio como foto (`cotizacion.precio`). El documento para el cliente no muestra costos de materiales.
+
+Mano de obra: técnicos y ayudantes por día, programación y diseño por hora, servicios terciarios con monto libre (`unidad` en `cfg.manoObra`). Importe = cantidad × personas × monto (`impHor`).

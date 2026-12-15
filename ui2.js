@@ -23,6 +23,8 @@
     });
   }
 
+  ui.mutar = mutar; ui.mutarT = mutarT;
+
   /* -------------------------------------------------------------------- modal */
   ui.modal = function (o) {
     var root = App.$('#modal-root'), prev = document.activeElement;
@@ -83,22 +85,26 @@
     var P = lev.partidas.materiales, rows = '';
     D.DISCIPLINAS.forEach(function (d) {
       var it = P.filter(function (p) { return p.seccion === d; }); if (!it.length) return;
-      var sub = it.reduce(function (a, p) { return a + p.cantidad * p.precio; }, 0);
-      rows += '<tr class="sec"><td colspan="8">' + esc(nombreSec(d)) + ': ' + it.length + ' partida(s), ' + esc(money(sub)) + '</td></tr>' + it.map(function (p) {
-        return '<tr><td class="mono">' + esc(p.codigo) + '</td><td>' + esc(p.descripcion) + (p.noCatalogado ? ' <span class="pill warn plain">Sin precio de catálogo</span>' : '') + (p.motivo ? '<div class="small muted">' + esc(p.motivo) + '</div>' : '') + '</td><td class="n">' + esc(p.cantidad) + '</td><td>' + esc(p.unidad) + '</td><td class="n">' + esc(money(p.precio)) + '</td><td class="n">' + esc(money(p.cantidad * p.precio)) + '</td><td>' + estadoPartida(p) + '</td><td>' + acciones(p, 'materiales') + '</td></tr>';
+      var sub = it.reduce(function (a, p) { return a + E.impMat(p); }, 0);
+      rows += '<tr class="sec"><td colspan="9">' + esc(nombreSec(d)) + ': ' + it.length + ' partida(s), ' + esc(money(sub)) + '</td></tr>' + it.map(function (p) {
+        var pe = E.puede(S.role, 'editar', { seccion: p.seccion }), det = [p.modelo, p.marca, p.proveedor, p.entrega ? 'Entrega: ' + p.entrega : ''].filter(Boolean).join(' · ');
+        return '<tr><td class="mono small">' + esc(p.codigo) + '</td><td>' + esc(p.descripcion) + (p.noCatalogado ? ' <span class="pill warn plain">Sin precio</span>' : '') + (!p.refId && S.mat ? ' ' + btn('matBase', 'Buscar en base', { cls: 'sm ghost', icon: 'search', data: { id: p.id }, locked: !pe.ok, title: pe.ok ? 'Cambiar por un material de la base de precios' : pe.msg }) : '') +
+          (det ? '<div class="small muted">' + esc(det) + '</div>' : '') + (p.motivo ? '<div class="small muted">' + esc(p.motivo) + '</div>' : '') + '</td><td class="n">' + esc(p.cantidad) + '</td><td>' + esc(p.unidad) + '</td><td class="n">' + esc(money(p.precio)) + '</td>' +
+          '<td><label class="row nowrap small" title="' + (pe.ok ? 'Agregar IVA (× 1.16)' : esc(pe.msg)) + '"><input type="checkbox" data-act="ivaMat" data-id="' + esc(p.id) + '"' + (p.iva ? ' checked' : '') + (pe.ok && !(lev.cotizacion && !lev.cotizacion.obsoleta) ? '' : ' disabled') + ' aria-label="IVA en ' + esc(p.descripcion) + '"> IVA</label></td>' +
+          '<td class="n">' + esc(money(E.impMat(p))) + '</td><td>' + estadoPartida(p) + '</td><td>' + acciones(p, 'materiales') + '</td></tr>';
       }).join('');
     });
     var T = E.totales(lev);
-    return '<div class="row" style="margin-bottom:10px;justify-content:space-between"><p class="muted">Cantidades y descripciones las ajusta cada ingeniero de su disciplina. Los precios los fija Gerencia.</p>' + btn('agregarMat', 'Agregar partida', { icon: 'plus' }) + '</div>' +
-      '<div class="tw"><table aria-label="Lista de materiales"><thead><tr><th>Código</th><th>Descripción</th><th class="n">Cant.</th><th>Unidad</th><th class="n">Precio</th><th class="n">Importe</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' + (rows || '<tr><td colspan="8" class="muted">Sin materiales.</td></tr>') + '</tbody><tfoot><tr><td colspan="5">Total materiales</td><td class="n">' + esc(money(T.materiales)) + '</td><td colspan="2"></td></tr></tfoot></table></div>';
+    return '<div class="row" style="margin-bottom:10px;justify-content:space-between"><p class="muted">Precios unitarios sin IVA. Marca IVA solo en las partidas donde se cobra. "Buscar en base" cambia una partida genérica por el material real de la base de precios.</p><div class="row">' + btn('ivaTodos', 'IVA a todas', { cls: 'sm', data: { on: '1' } }) + btn('ivaTodos', 'Quitar IVA', { cls: 'sm', data: { on: '0' } }) + btn('agregarMat', 'Agregar material', { icon: 'plus', cls: 'primary' }) + '</div></div>' +
+      '<div class="tw"><table aria-label="Lista de materiales"><thead><tr><th>Código</th><th>Descripción</th><th class="n">Cant.</th><th>Unidad</th><th class="n">Precio</th><th>IVA</th><th class="n">Importe</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' + (rows || '<tr><td colspan="9" class="muted">Sin materiales.</td></tr>') + '</tbody><tfoot><tr><td colspan="6">Total materiales</td><td class="n">' + esc(money(T.materiales)) + '</td><td colspan="2"></td></tr></tfoot></table></div>';
   }
   function tabHoras(lev) {
     var H = lev.partidas.horas, T = E.totales(lev), PR = lev.partidas.personal;
     return '<div class="grid g4" style="margin-bottom:14px">' + Object.keys(D.ROLES_HORAS).map(function (r) { return '<div class="card kpi"><div class="v">' + T.horasPorRol[r] + ' h</div><div class="l">' + D.ROLES_HORAS[r] + '</div></div>'; }).join('') + '</div>' +
-      '<div class="row" style="margin-bottom:10px;justify-content:space-between"><h2>Horas por rol</h2>' + btn('agregarHoras', 'Agregar horas', { icon: 'plus' }) + '</div>' +
-      '<div class="tw"><table aria-label="Horas por rol"><thead><tr><th>Disciplina</th><th>Rol</th><th>Concepto</th><th class="n">Horas</th><th class="n">Tarifa</th><th class="n">Importe</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' +
-      (H.length ? H.map(function (p) { return '<tr><td>' + esc(nombreSec(p.seccion)) + '</td><td>' + esc(D.ROLES_HORAS[p.rol]) + '</td><td>' + esc(p.concepto) + '</td><td class="n">' + esc(p.horas) + '</td><td class="n">' + esc(money(p.tarifa)) + '</td><td class="n">' + esc(money(p.horas * p.tarifa)) + '</td><td>' + estadoPartida(p) + '</td><td>' + acciones(p, 'horas') + '</td></tr>'; }).join('') : '<tr><td colspan="8" class="muted">Sin horas.</td></tr>') +
-      '</tbody><tfoot><tr><td colspan="3">Total horas</td><td class="n">' + T.horasTotal + '</td><td></td><td class="n">' + esc(money(T.horas)) + '</td><td colspan="2"></td></tr></tfoot></table></div>' +
+      '<div class="row" style="margin-bottom:10px;justify-content:space-between"><div><h2>Mano de obra</h2><p class="small muted">Técnicos y ayudantes se cobran por día; programación y diseño, por hora.</p></div>' + btn('agregarHoras', 'Agregar mano de obra', { icon: 'plus', cls: 'primary' }) + '</div>' +
+      '<div class="tw"><table aria-label="Mano de obra"><thead><tr><th>Disciplina</th><th>Actividad</th><th>Personal</th><th class="n">Cant. personal</th><th class="n">Días/Horas</th><th class="n">Monto</th><th class="n">Importe</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' +
+      (H.length ? H.map(function (p) { var u = p.unidad || 'hora'; return '<tr><td>' + esc(nombreSec(p.seccion)) + '</td><td>' + esc(p.concepto) + '</td><td>' + esc(p.personal || D.ROLES_HORAS[p.rol]) + '</td><td class="n">' + esc(p.personas || 1) + '</td><td class="n">' + esc(p.horas) + ' ' + (u === 'dia' ? 'día(s)' : u === 'libre' ? '' : 'h') + '</td><td class="n">' + esc(money(p.tarifa)) + (u === 'libre' ? '' : '<div class="small muted">por ' + (u === 'dia' ? 'día' : 'hora') + '</div>') + '</td><td class="n">' + esc(money(E.impHor(p))) + '</td><td>' + estadoPartida(p) + '</td><td>' + acciones(p, 'horas') + '</td></tr>'; }).join('') : '<tr><td colspan="9" class="muted">Sin mano de obra.</td></tr>') +
+      '</tbody><tfoot><tr><td colspan="4">Total mano de obra (' + T.horasTotal + ' h equivalentes)</td><td colspan="2"></td><td class="n">' + esc(money(T.horas)) + '</td><td colspan="2"></td></tr></tfoot></table></div>' +
       '<h2 style="margin:18px 0 6px">Personal en sitio</h2><p class="muted" style="margin-bottom:8px">Define cuántas personas viajan y por cuántos días. Es la base de los viáticos: al cambiarlo, los viáticos automáticos se recalculan.</p>' +
       '<div class="tw"><table aria-label="Personal en sitio"><thead><tr><th>Rol</th><th class="n">Personas</th><th class="n">Días en sitio</th><th class="n">Horas del rol</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>' +
       (PR.length ? PR.map(function (p) { return '<tr><td>' + esc(D.ROLES_HORAS[p.rol]) + '</td><td class="n">' + esc(p.personas) + '</td><td class="n">' + esc(p.dias) + '</td><td class="n">' + esc(p.horas) + '</td><td>' + estadoPartida(p) + '</td><td>' + acciones(p, 'personal') + '</td></tr>'; }).join('') : '<tr><td colspan="6" class="muted">Sin personal en sitio.</td></tr>') + '</tbody></table></div>';
@@ -162,7 +168,7 @@
 
   function tabCotizacion(lev) {
     var c = lev.cotizacion, vig = c && !c.obsoleta, foto = (S.fotos[lev.id] || [])[0];
-    var doc = E.cotizacionDoc(lev, S.cfg, foto ? foto.dataUrl : null), top = '';
+    var doc = E.cotizacionDoc(lev, S.cfg, foto ? foto.dataUrl : null, App.empresaDe(lev)), top = '';
     var barra = '<div class="row" style="margin:10px 0 14px">' + btn('xlsx', 'Lista en Excel (.xlsx)', { icon: 'download' }) + btn('md', 'Vista previa en .md', { icon: 'file' }) + btn('html', 'Documento HTML (.html)', { icon: 'download' }) +
       (vig ? btn('correo', lev.cotizacion.enviada ? 'Ver correo del envío' : 'Preparar envío por correo', { icon: 'mail', cls: lev.cotizacion.enviada ? '' : 'primary' }) : '') + '</div>';
     if (c && c.obsoleta) top += '<div class="banner warn">' + ico('alert') + '<span>La cotización ' + esc(c.folio) + ' (revisión ' + c.revision + ') quedó obsoleta porque se reabrió la revisión. Al confirmar de nuevo se genera la revisión ' + (c.revision + 1) + ' con el mismo folio.</span></div>';
@@ -179,7 +185,7 @@
   }
 
   /* ---------------------------------------------------------------------- detalle */
-  var TABS = [['levantamiento', 'Levantamiento'], ['explicacion', 'Explicación por disciplina'], ['materiales', 'Materiales'], ['horas', 'Horas y personal'], ['viaticos', 'Viáticos y viajes'], ['supuestos', 'Supuestos y faltantes'], ['revision', 'Revisión'], ['similares', 'Similares'], ['asistente', 'Asistente'], ['cotizacion', 'Cotización']];
+  var TABS = [['levantamiento', 'Levantamiento'], ['explicacion', 'Explicación por disciplina'], ['materiales', 'Materiales'], ['horas', 'Horas y personal'], ['viaticos', 'Viáticos y viajes'], ['precio', 'Precio'], ['supuestos', 'Supuestos y faltantes'], ['revision', 'Revisión'], ['similares', 'Similares'], ['asistente', 'Asistente'], ['cotizacion', 'Cotización']];
   ui.viewLev = function () {
     var lev = cur();
     if (!lev) return ui.empty('Levantamiento no encontrado', 'Puede que se haya eliminado.', btn('nav', 'Volver a la lista', { data: { v: 'levantamientos' } }));
@@ -195,13 +201,13 @@
     else if (lev.estado === 'lista_gerencia') primario = btn('confirmarFinal', 'Confirmar propuesta final', { cls: 'primary', icon: 'check', locked: !E.puede(S.role, 'confirmar_final').ok, title: E.puede(S.role, 'confirmar_final').msg || '' });
     else if (lev.estado === 'confirmado') primario = btn('tab', 'Generar cotización', { cls: 'primary', icon: 'file', data: { t: 'cotizacion' } });
     else if (lev.estado === 'cotizado') primario = btn('tab', 'Preparar envío', { cls: 'primary', icon: 'mail', data: { t: 'cotizacion' } });
-    var body = { levantamiento: tabLevantamiento, explicacion: tabExplicacion, materiales: tabMateriales, horas: tabHoras, viaticos: tabViaticos, supuestos: tabSupuestos, revision: tabRevision, similares: tabSimilares, asistente: tabAsistente, cotizacion: tabCotizacion }[S.tab];
+    var body = { levantamiento: tabLevantamiento, explicacion: tabExplicacion, materiales: tabMateriales, horas: tabHoras, viaticos: tabViaticos, supuestos: tabSupuestos, revision: tabRevision, similares: tabSimilares, asistente: tabAsistente, cotizacion: tabCotizacion, precio: ui.tabPrecio }[S.tab];
     var peli = E.puede(S.role, 'eliminar');
     return '<div class="page-head"><div class="grow"><p><a href="#levantamientos" data-act="nav" data-v="levantamientos">' + ico('back') + ' Levantamientos</a></p><h1>' + esc(lev.titulo) + '</h1><p>' + esc(lev.cliente) + (lev.planta ? ' · ' + esc(lev.planta) : '') + ' · <span class="mono">' + esc(lev.numero || lev.id) + '</span>' + (lev.cotizacion ? ' · <span class="mono">' + esc(lev.cotizacion.folio) + '</span>' : '') + '</p></div><div class="row">' + estadoPill(lev.estado) + primario +
       (proc ? btn('xlsx', 'Excel', { icon: 'download' }) : '') + (!lev.cotizacion ? btn('eliminarLev', '', { cls: 'danger', icon: 'trash', aria: 'Eliminar levantamiento', locked: !peli.ok, title: peli.ok ? 'Eliminar levantamiento' : peli.msg }) : '') + '</div></div>' +
       '<div class="stepper" aria-label="Avance del levantamiento">' + D.ESTADOS.map(function (e, i) { return '<div class="step ' + (i < idx ? 'done' : (i === idx ? 'now' : '')) + '"' + (i === idx ? ' aria-current="step"' : '') + '>' + esc(e.label) + '</div>'; }).join('') + '</div>' +
       (busy ? '<div class="banner" style="margin-top:12px" role="status">' + esc(busy) + ' Puede tardar unos segundos.</div>' : '') +
-      (proc ? '<div class="totals" aria-label="Totales"><div><span>Materiales</span><b>' + esc(money(T.materiales)) + '</b></div><div><span>Horas</span><b>' + esc(money(T.horas)) + '</b></div><div><span>Viáticos y viajes</span><b>' + esc(money(T.viaticos)) + '</b></div><div><span>Costo total (más IVA)</span><b>' + esc(money(T.total)) + '</b></div><div><span>Secciones confirmadas</span><b>' + nConf + ' de 4</b></div></div>' : '<div class="banner" style="margin-top:12px">' + ico('alert') + '<span>El levantamiento está cargado. Genera la propuesta para ver la explicación por disciplina, los materiales, las horas y los viáticos.</span></div>') +
+      (proc ? '<div class="totals" aria-label="Totales"><div><span>Materiales</span><b>' + esc(money(T.materiales)) + '</b></div><div><span>Mano de obra</span><b>' + esc(money(T.horas)) + '</b></div><div><span>Viáticos y viajes</span><b>' + esc(money(T.viaticos)) + '</b></div><div><span>Costo directo</span><b>' + esc(money(T.total)) + '</b></div><div><span>Precio de venta (más IVA)</span><b>' + esc(money(E.precioDe(lev, S.cfg, App.empresaDe(lev)).total)) + '</b></div><div><span>Secciones confirmadas</span><b>' + nConf + ' de 4</b></div></div>' : '<div class="banner" style="margin-top:12px">' + ico('alert') + '<span>El levantamiento está cargado. Genera la propuesta para ver la explicación por disciplina, los materiales, las horas y los viáticos.</span></div>') +
       '<div class="tabs" role="tablist" aria-label="Secciones del levantamiento">' + tabs.map(function (t) { return '<button type="button" role="tab" id="tab-' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '" data-act="tab" data-t="' + t[0] + '">' + esc(t[1]) + (cnt[t[0]] ? '<span class="cnt" aria-label="' + cnt[t[0]] + ' pendientes">' + cnt[t[0]] + '</span>' : '') + '</button>'; }).join('') + '</div>' +
       '<section role="tabpanel" aria-labelledby="tab-' + S.tab + '">' + body(lev) + '</section>';
   };
@@ -212,38 +218,19 @@
   ui.modalEditar = function (tipo, id) {
     var lev = cur(), p = lev.partidas[tipo].filter(function (x) { return x.id === id; })[0]; if (!p) return;
     var gp = E.puede(S.role, 'precio').ok, ph = gp ? '' : 'Solo Gerencia cambia precios y tarifas.', campos = '';
-    if (tipo === 'materiales') campos = campoTxt('descripcion', 'Descripción', p.descripcion, true) + campoNum('cantidad', 'Cantidad (' + p.unidad + ')', p.cantidad) + campoNum('precio', 'Precio unitario (MXN)', p.precio, !gp, ph) + campoTxt('motivo', 'Nota o motivo', p.motivo || '', true);
-    if (tipo === 'horas') campos = campoTxt('concepto', 'Concepto', p.concepto, true) + campoNum('horas', 'Horas', p.horas) + campoNum('tarifa', 'Tarifa por hora (MXN)', p.tarifa, !gp, ph);
+    if (tipo === 'horas') return ui.modalEditarHoras(p);
+    var libre = p.noCatalogado || !p.refId;
+    if (tipo === 'materiales') campos = campoTxt('descripcion', 'Descripción', p.descripcion, true) + campoTxt('modelo', 'Modelo / No. parte', p.modelo || '') + campoTxt('marca', 'Marca', p.marca || '') + campoTxt('proveedor', 'Proveedor', p.proveedor || '') + campoTxt('entrega', 'Tiempo de entrega', p.entrega || '') +
+      campoNum('cantidad', 'Cantidad (' + p.unidad + ')', p.cantidad) + campoNum('precio', 'Precio unitario sin IVA (MXN)', p.precio, !gp && !libre, gp || libre ? '' : 'El precio viene de la base. Solo Gerencia lo cambia.') +
+      '<label class="f chk"><input type="checkbox" name="iva"' + (p.iva ? ' checked' : '') + '> <span>Agregar IVA (× 1.16)</span></label>' + campoTxt('motivo', 'Nota o motivo', p.motivo || '', true);
     if (tipo === 'personal') campos = campoNum('personas', 'Personas en sitio', p.personas) + campoNum('dias', 'Días en sitio', p.dias, false, 'Los viáticos automáticos se recalculan al guardar.');
     if (tipo === 'viaticos') campos = campoTxt('concepto', 'Concepto', p.concepto, true) + campoNum('cantidad', 'Cantidad (' + p.unidad + ')', p.cantidad) + campoNum('tarifa', 'Tarifa (MXN)', p.tarifa, !gp, ph) + campoTxt('supuesto', 'Supuesto', p.supuesto || '', true);
     ui.modal({ title: 'Editar partida', ok: 'Guardar cambios', html: '<div class="form-grid">' + campos + '</div><p class="small muted" style="margin-top:8px">Al guardar, la partida y su sección vuelven a quedar por confirmar. Se registra quién y cuándo.</p>', onSubmit: function (fd) {
       var cambios = {}; fd.forEach(function (v, k) { cambios[k] = v; });
+      if (tipo === 'materiales') cambios.iva = !!fd.get('iva');
       return mutar(function (l) { return E.editarPartida(l, tipo, id, cambios, S.cfg, actor(), App.now()); }).then(function (r) { if (!r.ok) return r.error; if (r.sin) App.toast('Sin cambios.'); else App.toast('Partida editada. Confírmala para dejar constancia.', 'ok'); });
     } });
   };
-  ui.modalAgregarMat = function () {
-    var opts = D.DISCIPLINAS.map(function (d) { return '<optgroup label="' + esc(nombreSec(d)) + '">' + D.CATALOGO.filter(function (c) { return c.disciplina === d; }).map(function (c) { return '<option value="' + c.codigo + '">' + esc(c.codigo + ' · ' + c.descripcion) + '</option>'; }).join('') + '</optgroup>'; }).join('');
-    ui.modal({ title: 'Agregar partida de material', ok: 'Agregar', html: '<div class="form-grid"><label class="f full"><span>Partida del catálogo</span><select name="codigo" id="add-codigo">' + opts + '<option value="__otra">Otra partida (no está en el catálogo)</option></select></label>' +
-      '<div class="full form-grid" id="add-custom" hidden>' + campoTxt('descripcion', 'Descripción', '', true) + '<label class="f"><span>Disciplina</span><select name="seccion">' + D.DISCIPLINAS.map(function (d) { return '<option value="' + d + '">' + esc(nombreSec(d)) + '</option>'; }).join('') + '</select></label><label class="f"><span>Unidad</span><input type="text" name="unidad" value="pza"></label></div>' +
-      campoNum('cantidad', 'Cantidad', 1) + campoTxt('motivo', 'Nota o motivo', '', false) + '</div><p class="small muted" style="margin-top:8px">Una partida fuera del catálogo se agrega sin precio y crea un dato faltante para que Gerencia lo defina.</p>', onSubmit: function (fd) {
-      var d = { codigo: fd.get('codigo'), cantidad: fd.get('cantidad'), motivo: fd.get('motivo'), descripcion: fd.get('descripcion'), seccion: fd.get('seccion'), unidad: fd.get('unidad') };
-      if (d.codigo === '__otra') d.codigo = null;
-      return mutar(function (l) { return E.agregarPartida(l, 'materiales', d, S.cfg, actor(), App.now()); }).then(function (r) { if (!r.ok) return r.error; App.toast('Partida agregada. Queda por confirmar.', 'ok'); });
-    } });
-  };
-  ui.modalAgregarHoras = function () {
-    ui.modal({ title: 'Agregar horas', ok: 'Agregar', html: '<div class="form-grid"><label class="f"><span>Disciplina</span><select name="seccion">' + D.DISCIPLINAS.map(function (d) { return '<option value="' + d + '">' + esc(nombreSec(d)) + '</option>'; }).join('') + '</select></label><label class="f"><span>Rol</span><select name="rol">' + Object.keys(D.ROLES_HORAS).map(function (r) { return '<option value="' + r + '">' + D.ROLES_HORAS[r] + '</option>'; }).join('') + '</select></label>' + campoTxt('concepto', 'Concepto', '', true) + campoNum('horas', 'Horas', 8) + '</div>', onSubmit: function (fd) {
-      var d = { seccion: fd.get('seccion'), rol: fd.get('rol'), concepto: fd.get('concepto'), horas: fd.get('horas') };
-      return mutar(function (l) { return E.agregarPartida(l, 'horas', d, S.cfg, actor(), App.now()); }).then(function (r) { if (!r.ok) return r.error; App.toast('Horas agregadas. Quedan por confirmar.', 'ok'); });
-    } });
-  };
-  ui.modalAgregarVia = function () {
-    ui.modal({ title: 'Agregar viático', ok: 'Agregar', html: '<div class="form-grid">' + campoTxt('concepto', 'Concepto', '', true) + campoNum('cantidad', 'Cantidad', 1) + campoNum('tarifa', 'Tarifa (MXN)', 0) + campoTxt('unidad', 'Unidad', 'pza') + campoTxt('supuesto', 'Supuesto', '', true) + '</div>', onSubmit: function (fd) {
-      var d = { concepto: fd.get('concepto'), cantidad: fd.get('cantidad'), tarifa: fd.get('tarifa'), unidad: fd.get('unidad'), supuesto: fd.get('supuesto') };
-      return mutar(function (l) { return E.agregarPartida(l, 'viaticos', d, S.cfg, actor(), App.now()); }).then(function (r) { if (!r.ok) return r.error; App.toast('Viático agregado. Queda por confirmar.', 'ok'); });
-    } });
-  };
-
   /* --------------------------------------------------------------------- descargas */
   function fileName(lev, sufijo, ext) { return (lev.cotizacion ? lev.cotizacion.folio : (lev.numero || 'Levantamiento')) + ' ' + sufijo + '.' + ext; }
   function fin(r, okMsg) {
@@ -252,20 +239,20 @@
     else if (r.reason === 'no_disponible' || r.reason === 'unavailable' || r.reason === 'host_unavailable') App.toast('Esta vista no permite descargas. Abre la app en el navegador o usa Copiar.', 'error');
     else App.toast('No se pudo guardar el archivo (' + r.reason + ').', 'error');
   }
-  function docActual(lev) { var f = (S.fotos[lev.id] || [])[0]; return E.cotizacionDoc(lev, S.cfg, f ? f.dataUrl : null); }
+  function docActual(lev) { var f = (S.fotos[lev.id] || [])[0]; return E.cotizacionDoc(lev, S.cfg, f ? f.dataUrl : null, App.empresaDe(lev)); }
   function xlsxDe(lev) {
-    var sheets = E.excelSheets(lev, S.cfg), wb = XLSX.utils.book_new();
+    var sheets = E.excelSheets(lev, S.cfg, App.empresaDe(lev)), wb = XLSX.utils.book_new();
     Object.keys(sheets).forEach(function (name) {
       var aoa = sheets[name], ws = XLSX.utils.aoa_to_sheet(aoa), w = [];
       aoa.forEach(function (r) { r.forEach(function (c, i) { var v = c && typeof c === 'object' ? c.v : c; w[i] = Math.max(w[i] || 10, Math.min(60, String(v == null ? '' : v).length + 2)); }); });
       ws['!cols'] = w.map(function (x) { return { wch: x }; });
-      var hdr = aoa[name === 'Resumen' ? 8 : 0] || [];
-      Object.keys(ws).forEach(function (k) { if (k[0] === '!') return; var cell = ws[k]; if (cell.t === 'n') { var col = XLSX.utils.decode_cell(k).c, h = String(hdr[col] || ''); if (/MXN/.test(h) || name === 'Resumen') cell.z = '#,##0.00'; } });
+      var hdr = aoa[0] || [];
+      Object.keys(ws).forEach(function (k) { if (k[0] === '!') return; var cell = ws[k]; if (cell.t === 'n') { var col = XLSX.utils.decode_cell(k).c, h = String(hdr[col] || ''); if (name === 'Precio') cell.z = col === 1 ? '0.00%' : '#,##0.00'; else if (/MXN/.test(h) || name === 'Resumen') cell.z = '#,##0.00'; } });
       XLSX.utils.book_append_sheet(wb, ws, name);
     });
     return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   }
-  function csvDe(lev) { return '﻿' + E.csv(E.excelSheets(lev, S.cfg)['Materiales']); }
+  function csvDe(lev) { return '﻿' + E.csv(E.excelSheets(lev, S.cfg, App.empresaDe(lev))['Materiales']); }
 
   /* ------------------------------------------------------------------------- acciones */
   var A = {};
@@ -365,7 +352,8 @@
     var maxN = 0; S.levs.forEach(function (l) { var m = /(\d+)$/.exec(l.numero || ''); if (m) maxN = Math.max(maxN, Number(m[1])); });
     var adj = d.fotos.map(function (f) { return { id: f.id, tipo: 'foto', nombre: f.nombre }; }).concat(d.pdfs.map(function (p) { return { id: p.id, tipo: 'pdf', nombre: p.nombre, tam: p.tam }; })).concat(auds.map(function (a) { return { id: a.id, tipo: 'audio', nombre: a.nombre, seg: a.seg }; }));
     var lev;
-    try { lev = E.crearLevantamiento({ cliente: fd.get('cliente'), planta: fd.get('planta'), contacto: fd.get('contacto'), titulo: fd.get('titulo'), ubicacion: fd.get('ubicacion'), notas: fd.get('notas'), pdfTexto: fd.get('pdfTexto'), adjuntos: adj, numero: 'LEV-' + String(maxN + 1).padStart(4, '0') }, actor(), App.now()); }
+    var dc = ui.datosCliente(fd);
+    try { lev = E.crearLevantamiento({ cliente: dc.cliente, empresaId: dc.empresaId, contacto: dc.contacto, contactoId: dc.contactoId, departamento: dc.departamento, correo: dc.correo, atendio: dc.atendio, planta: fd.get('planta'), titulo: fd.get('titulo'), ubicacion: fd.get('ubicacion'), notas: fd.get('notas'), pdfTexto: fd.get('pdfTexto'), adjuntos: adj, numero: 'LEV-' + String(maxN + 1).padStart(4, '0') }, actor(), App.now()); }
     catch (e) { err.textContent = e.message; return; }
     err.textContent = ''; S.guardando = true;
     Promise.all([App.guardarFotos(lev.id, d.fotos), App.guardarAudios(lev.id, auds)]).then(function () { return App.persistLev(lev); }).then(function () {
@@ -381,7 +369,7 @@
     if (!cond.formaPago || !cond.cambiosAlcance || !cond.cancelacion) { err.textContent = 'Completa la forma de pago, los cambios de alcance y la cancelación.'; return; }
     if (![cond.tiempoEntregaSemanas, cond.vigenciaDias, cond.garantiaMeses].every(function (n) { return isFinite(n) && n >= 1; })) { err.textContent = 'Tiempo de entrega, vigencia y garantía deben ser números mayores a cero.'; return; }
     var folios = []; S.levs.forEach(function (l) { if (l.cotizacion) folios.push(l.cotizacion.folio); });
-    mutar(function (l) { return E.generarCotizacion(l, S.cfg, cond, folios, actor(), App.now()); }).then(function (r) {
+    mutar(function (l) { return E.generarCotizacion(l, S.cfg, cond, folios, actor(), App.now(), App.empresaDe(l)); }).then(function (r) {
       if (!r.ok) { err.textContent = r.error; return; }
       App.toast(r.sin ? 'La cotización ya estaba generada.' : 'Cotización generada con folio ' + r.lev.cotizacion.folio + '.', 'ok');
     });
@@ -392,16 +380,14 @@
     var p = E.puede(S.role, 'config'); if (!p.ok) return App.toast(p.msg, 'error');
     var f = {}; new FormData(form).forEach(function (v, k) { f[k] = v; }); var err = App.$('#cfg-err');
     var N = function (k) { return Number(f[k]); }, bad = [];
-    var numeros = ['iva', 'anticipoPct', 'polizaAnticipoPct', 'semanasSuministro', 'alertaDiasRevision', 'k_vigenciaDias', 'k_garantiaMeses', 'via_alimentos', 'via_hospedaje', 'via_transporteLocal', 'via_viajeRedondo'].concat(Object.keys(D.ROLES_HORAS).map(function (r) { return 'tarifa_' + r; })).concat(D.CATALOGO.map(function (c) { return 'p_' + c.codigo; }));
+    var numeros = ['iva', 'anticipoPct', 'polizaAnticipoPct', 'semanasSuministro', 'alertaDiasRevision', 'k_vigenciaDias', 'k_garantiaMeses'].concat(D.CATALOGO.map(function (c) { return 'p_' + c.codigo; }));
     numeros.forEach(function (k) { var v = N(k); if (f[k] === '' || !isFinite(v) || v < 0) bad.push(k); });
     ['lineaBaseHoras', 'metaHoras'].forEach(function (k) { if (f[k] !== '' && (!isFinite(N(k)) || N(k) <= 0)) bad.push(k); });
     if (!bad.length && (N('iva') > 100 || N('anticipoPct') > 100 || N('polizaAnticipoPct') > 100)) bad.push('porcentaje');
+    var c = E.clone(S.cfg); bad = bad.concat(ui.leerTarifas(f, c));
     if (bad.length) { err.textContent = 'Revisa los campos con valores no válidos (' + bad.slice(0, 3).join(', ') + (bad.length > 3 ? '…' : '') + '). Usa números mayores o iguales a cero.'; return; }
-    var c = E.clone(S.cfg);
     c.iva = N('iva') / 100; c.anticipoPct = N('anticipoPct'); c.polizaAnticipoPct = N('polizaAnticipoPct'); c.semanasSuministro = N('semanasSuministro'); c.alertaDiasRevision = N('alertaDiasRevision');
     c.lineaBaseHoras = f.lineaBaseHoras === '' ? null : N('lineaBaseHoras'); c.metaHoras = f.metaHoras === '' ? null : N('metaHoras');
-    Object.keys(D.ROLES_HORAS).forEach(function (r) { c.tarifas[r] = N('tarifa_' + r); });
-    ['alimentos', 'hospedaje', 'transporteLocal', 'viajeRedondo'].forEach(function (k) { c.viaticos[k] = N('via_' + k); });
     c.condiciones = { formaPago: String(f.k_formaPago).trim(), vigenciaDias: N('k_vigenciaDias'), garantiaMeses: N('k_garantiaMeses'), cambiosAlcance: String(f.k_cambiosAlcance).trim(), cancelacion: String(f.k_cancelacion).trim() };
     var lines = function (s) { return String(s).split('\n').map(function (x) { return x.trim(); }).filter(Boolean); };
     c.textos = { seguridad: String(f.x_seguridad).trim(), responsabilidades: lines(f.x_responsabilidades), exclusiones: lines(f.x_exclusiones), entrega: String(f.x_entrega).trim(), documentacion: String(f.x_documentacion).trim(), garantia: String(f.x_garantia).trim() };
@@ -409,6 +395,9 @@
     err.textContent = '';
     App.persistCfg(c).then(function () { App.toast('Configuración guardada. Aplica a propuestas nuevas.', 'ok'); });
   };
+
+  Object.keys(ui.extA || {}).forEach(function (k) { A[k] = ui.extA[k]; });
+  Object.keys(ui.extF || {}).forEach(function (k) { F[k] = ui.extF[k]; });
 
   /* --------------------------------------------------------------------- eventos globales */
   document.addEventListener('click', function (ev) {
