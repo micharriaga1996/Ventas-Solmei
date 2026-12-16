@@ -207,6 +207,7 @@
       (proc ? btn('xlsx', 'Excel', { icon: 'download' }) : '') + (!lev.cotizacion ? btn('eliminarLev', '', { cls: 'danger', icon: 'trash', aria: 'Eliminar levantamiento', locked: !peli.ok, title: peli.ok ? 'Eliminar levantamiento' : peli.msg }) : '') + '</div></div>' +
       '<div class="stepper" aria-label="Avance del levantamiento">' + D.ESTADOS.map(function (e, i) { return '<div class="step ' + (i < idx ? 'done' : (i === idx ? 'now' : '')) + '"' + (i === idx ? ' aria-current="step"' : '') + '>' + esc(e.label) + '</div>'; }).join('') + '</div>' +
       (busy ? '<div class="banner" style="margin-top:12px" role="status">' + esc(busy) + ' Puede tardar unos segundos.</div>' : '') +
+      (proc && lev.procesado && lev.procesado.motor === 'reglas' && !busy ? '<div class="banner warn" style="margin-top:12px" role="status">' + ico('alert') + '<span><b>Esta propuesta se hizo sin IA</b> (solo con palabras clave, sin leer fotos ni las hojas en imagen del PDF).' + (lev.iaAviso ? ' ' + esc(lev.iaAviso) : '') + ' Cuando la IA esté disponible, vuelve a generarla.</span>' + (!lev.cotizacion ? btn('procesar', 'Volver a generar con IA', { cls: 'sm', icon: 'refresh', locked: !E.puede(S.role, 'procesar').ok }) : '') + '</div>' : '') +
       (proc ? '<div class="totals" aria-label="Totales"><div><span>Materiales</span><b>' + esc(money(T.materiales)) + '</b></div><div><span>Mano de obra</span><b>' + esc(money(T.horas)) + '</b></div><div><span>Viáticos y viajes</span><b>' + esc(money(T.viaticos)) + '</b></div><div><span>Costo directo</span><b>' + esc(money(T.total)) + '</b></div><div><span>Precio de venta (más IVA)</span><b>' + esc(money(E.precioDe(lev, S.cfg, App.empresaDe(lev)).total)) + '</b></div><div><span>Secciones confirmadas</span><b>' + nConf + ' de 4</b></div></div>' : '<div class="banner" style="margin-top:12px">' + ico('alert') + '<span>El levantamiento está cargado. Genera la propuesta para ver la explicación por disciplina, los materiales, las horas y los viáticos.</span></div>') +
       '<div class="tabs" role="tablist" aria-label="Secciones del levantamiento">' + tabs.map(function (t) { return '<button type="button" role="tab" id="tab-' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '" data-act="tab" data-t="' + t[0] + '">' + esc(t[1]) + (cnt[t[0]] ? '<span class="cnt" aria-label="' + cnt[t[0]] + ' pendientes">' + cnt[t[0]] + '</span>' : '') + '</button>'; }).join('') + '</div>' +
       '<section role="tabpanel" aria-labelledby="tab-' + S.tab + '">' + body(lev) + '</section>';
@@ -474,9 +475,11 @@
             } else {
               if (r.texto.trim()) poner('--- ' + f.name + ' ---\n' + r.texto);
               var lugar = Math.max(0, App.MAX_FOTOS_IA - S.draft.fotos.length), usadas = r.imagenes.slice(0, lugar);
-              usadas.forEach(function (x) { S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + x.pag + '.jpg', dataUrl: x.dataUrl, dePdf: true }); });
+              return Promise.all(usadas.map(function (x) { return App.comprimirDataUrl(x.dataUrl, 170000).then(function (u) { S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + x.pag + '.jpg', dataUrl: u, dePdf: true }); }); })).then(function () {
               pdf.estado = r.imagenes.length ? 'imagenes' : 'texto'; pdf.imgs = usadas.length;
-              App.toast(r.imagenes.length ? f.name + ' trae ' + r.imagenes.length + ' hoja(s) en imagen. ' + (usadas.length ? 'Se agregaron ' + usadas.length + ' como fotos. ' : '') + 'El resumen automático solo funciona en la versión publicada en Claude.' : 'Se copió el texto de ' + f.name + '. El resumen automático solo funciona en la versión publicada en Claude.', '');
+              App.toast(r.imagenes.length ? f.name + ' trae ' + r.imagenes.length + ' hoja(s) en imagen. ' + (usadas.length ? 'Se agregaron ' + usadas.length + ' como fotos. ' : '') + 'No se resumió porque la IA no está disponible (' + (S.ia.motivo || 'sin IA') + ').' : 'Se copió el texto de ' + f.name + ' sin resumir: la IA no está disponible (' + (S.ia.motivo || 'sin IA') + ').', 'error');
+              pinta();
+              });
             }
             pinta();
           });

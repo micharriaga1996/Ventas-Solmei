@@ -352,6 +352,35 @@
   /* Materiales de la base que se le ofrecen a la IA: los que más palabras comparten con el levantamiento.
      Las palabras raras pesan más que las comunes. Un renglón por material (el proveedor más cotizado). */
   App.MAX_FOTOS_IA = 6;
+  /* Estado de la IA en esta vista, para avisar en el formulario y en la bitácora por qué no se usó. */
+  S.ia = { estado: 'revisando', imagenes: false, motivo: '' };
+  var MOTIVOS = { not_granted: 'no diste permiso para usar la IA en esta app', rate_limited: 'se alcanzó el límite de uso de la IA; intenta en unos minutos', unavailable: 'la IA no está disponible en este momento' };
+  App.motivoIA = function (e) { var c = e && e.code; return MOTIVOS[c] || ('error de la IA' + (c ? ' (' + c + ')' : '') + (e && e.message ? ': ' + String(e.message).slice(0, 120) : '')); };
+  App.revisarIA = function () {
+    return App.cap('sample').then(function (sample) {
+      if (!sample) { S.ia = { estado: 'sin-ia', imagenes: false, motivo: window.claude ? 'esta vista no da acceso a la IA' : 'la app está abierta fuera de Claude (versión local)' }; return S.ia; }
+      var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
+      return lim.then(function (l) { S.ia = { estado: 'lista', imagenes: !!(l && l.images), motivo: '' }; return S.ia; });
+    }).then(function (r) { if (App.ui.refrescarIA) App.ui.refrescarIA(); return r; });
+  };
+  /* Baja una imagen (dataURL) hasta que pese menos de maxLen caracteres, para que quepa en la nube. */
+  App.comprimirDataUrl = function (u, maxLen) {
+    if (u.length <= maxLen) return Promise.resolve(u);
+    return new Promise(function (ok) {
+      var img = new Image();
+      img.onload = function () {
+        var w = img.width, h = img.height, k = 1, q = 0.7, out = u;
+        for (var i = 0; i < 8 && out.length > maxLen; i++) {
+          k = i % 2 ? k * 0.85 : k; q = i % 2 ? q : Math.max(0.4, q - 0.1);
+          var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); out = c.toDataURL('image/jpeg', q);
+        }
+        ok(out);
+      };
+      img.onerror = function () { ok(u); };
+      img.src = u;
+    });
+  };
   App.candidatosBase = function (texto, limite) {
     if (!S.mat) return [];
     var stop = { para: 1, con: 1, los: 1, las: 1, del: 1, una: 1, que: 1, por: 1, sin: 1, como: 1, debe: 1, este: 1, esta: 1, sobre: 1, entre: 1, cada: 1, tipo: 1, solmei: 1, cliente: 1, linea: 1, equipo: 1 };
@@ -467,7 +496,7 @@
   /* Resumen con IA de lo que sirve para cotizar. Devuelve el texto o null si no hay IA en esta vista. */
   App.resumirPdf = function (nombre, lectura) {
     return App.cap('sample').then(function (sample) {
-      if (!sample) return null;
+      if (!sample) { App.revisarIA(); return null; }
       var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
       return lim.then(function (l) {
         var opts = { modelTier: 'default' }, imgs = lectura.imagenes;
@@ -484,7 +513,7 @@
         ].join('\n');
         return sample(prompt, opts).then(function (r) { var t = String((r && r.text) || '').trim(); return t || null; });
       });
-    }).catch(function () { return null; });
+    }).catch(function (e) { S.ia.motivo = App.motivoIA(e); S.ia.estado = 'error'; if (App.ui.refrescarIA) App.ui.refrescarIA(); return null; });
   };
 
   /* ---------------------------------------------------------------------- datos de ejemplo */
@@ -574,7 +603,7 @@
     S.levs = App.buildSeeds(S.cfg, now()); sortLevs(); S.cargando = false; App.ui.render();
   }
   App.boot = function () {
-    App.cargarDatos();
+    App.cargarDatos(); App.revisarIA();
     var timerMem = setTimeout(function () { if (S.cargando) { cargarMemoria(); } }, 1600);
     App.cap('user').then(function (u) {
       if (!u || !u.can) return;
@@ -626,7 +655,7 @@
     var lev = E.clone(base), raw = null, motor = 'reglas', aviso = '';
     var cand = App.candidatosBase([lev.titulo, lev.notas, lev.pdfTexto].join(' '), 150);
     return App.cap('sample').then(function (sample) {
-      if (!sample) return null;
+      if (!sample) { return App.revisarIA().then(function (r) { aviso = 'Sin IA: ' + r.motivo + '. Se usó el motor de reglas (solo palabras clave; no lee fotos).'; }); }
       var opts = { modelTier: 'default', cache: false };
       var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
       return lim.then(function (l) {
@@ -640,11 +669,12 @@
         var mov = r.materiales.some(function (m) { return /^(MEC-BAN|MEC-ROD|AUT-ROB|AUT-CIL|CTL-SRV|CTL-VFD)/.test(m.codigo); });
         E.faltantesGenerales(lev, mov).forEach(function (f) { r.supuestos.push(f); });
         raw = r; motor = 'ia';
-      }).catch(function (e) { aviso = 'La IA no respondió o devolvió un formato inesperado' + (e && e.message ? ' (' + e.message + ')' : '') + '. Se usó el motor de reglas.'; raw = null; });
+      }).catch(function (e) { aviso = (e && e.code ? 'Sin IA: ' + App.motivoIA(e) : 'La IA no respondió o devolvió un formato inesperado' + (e && e.message ? ' (' + String(e.message).slice(0, 120) + ')' : '')) + '. Se usó el motor de reglas.'; raw = null; });
     }).then(function () {
       if (!raw) raw = E.heuristicRaw(lev);
       raw.tags = E.detectTags(lev);
       E.procesar(lev, raw, motor, S.cfg, { rol: S.role }, now());
+      lev.iaAviso = aviso || '';
       return App.persistLev(lev);
     }).then(function () {
       App.toast('Propuesta generada con ' + (motor === 'ia' ? 'IA' : 'el motor de reglas') + '. ' + (aviso || 'Ahora la revisa ingeniería.'), aviso ? '' : 'ok');

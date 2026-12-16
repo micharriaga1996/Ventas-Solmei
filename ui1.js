@@ -240,9 +240,16 @@
       '<div class="f full voz" id="voz-box">' + ui.vozHtml() + '</div>' +
       '<label class="f full"><span>Texto relevante del PDF del cliente (opcional)</span><textarea name="pdfTexto" rows="4" placeholder="Pega aquí el texto del requerimiento que llegó por correo o WhatsApp"></textarea><span class="hint">Al subir el PDF, la IA lee también las hojas que vienen como imagen y deja aquí solo lo que sirve para cotizar (objetivo, alcance, materiales, cantidades, datos técnicos, fechas). Revísalo y corrige lo que haga falta.</span></label>' +
       '<div class="f full"><span style="font-weight:500">Adjuntos</span><div class="row"><label class="btn" for="in-fotos">' + ico('image') + '<span>Agregar fotos</span></label><input class="sr" id="in-fotos" type="file" accept="image/*" multiple capture="environment"><label class="btn" for="in-pdf">' + ico('file') + '<span>Agregar PDF</span></label><input class="sr" id="in-pdf" type="file" accept="application/pdf" multiple></div>' +
-      '<span class="hint">La propuesta toma en cuenta las notas, el texto del PDF y hasta 6 fotos (incluidas las páginas escaneadas del PDF). También busca en la base de precios los materiales que ya ha cotizado Solmei.</span><div class="photos" id="draft-adj" style="margin-top:8px">' + ui.draftAdjHtml() + '</div></div></div>' +
+      '<div id="ia-estado">' + ui.iaEstadoHtml() + '</div><span class="hint">La propuesta toma en cuenta las notas, el texto del PDF y hasta 6 fotos (incluidas las páginas escaneadas del PDF). También busca en la base de precios los materiales que ya ha cotizado Solmei.</span><div class="photos" id="draft-adj" style="margin-top:8px">' + ui.draftAdjHtml() + '</div></div></div>' +
       '<p class="err" id="nuevo-err" role="alert"></p><div class="row"><button type="submit" class="btn primary" name="accion" value="guardar"' + '>Guardar levantamiento</button><button type="submit" class="btn" name="accion" value="procesar">Guardar y generar propuesta</button></div></form>';
   };
+  ui.iaEstadoHtml = function () {
+    var ia = S.ia || {};
+    if (ia.estado === 'revisando') return '<p class="small muted">Revisando si la IA está disponible…</p>';
+    if (ia.estado === 'lista') return '<p class="small"><span class="pill ok">IA lista</span> ' + (ia.imagenes ? 'Resume el PDF (también las hojas en imagen) y lee tus fotos.' : 'Resume el texto del PDF. En esta vista no puede ver imágenes.') + '</p>';
+    return '<div class="banner warn" role="status" style="margin:6px 0">' + ico('alert') + '<span><b>La IA no está disponible: ' + esc(ia.motivo || 'motivo desconocido') + '.</b> Sin IA el PDF no se resume, las fotos no se leen y la propuesta se arma solo con palabras clave. Abre la app en el navegador en claude.ai con tu cuenta de Solmei y acepta el permiso de IA cuando lo pida.</span></div>';
+  };
+  ui.refrescarIA = function () { var b = App.$('#ia-estado'); if (b) b.innerHTML = ui.iaEstadoHtml(); };
   ui.vozHtml = function () {
     var V = App.voz;
     if (!V || !V.disponible()) return '<span class="hint">El dictado por voz necesita Chrome, Edge o la app de escritorio de Claude.</span>';
