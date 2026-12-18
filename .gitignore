@@ -2,3 +2,4 @@
 .DS_Store
 datos/
 __pycache__/
+vista-previa-*.md
