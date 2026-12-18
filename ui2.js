@@ -473,11 +473,10 @@
               pdf.estado = 'resumido';
               App.toast('Listo: se resumió ' + f.name + ' con lo que sirve para cotizar. Revísalo en el campo del requerimiento.', 'ok');
             } else {
-              if (r.texto.trim()) poner('--- ' + f.name + ' ---\n' + r.texto);
               var lugar = Math.max(0, App.MAX_FOTOS_IA - S.draft.fotos.length), usadas = r.imagenes.slice(0, lugar);
               return Promise.all(usadas.map(function (x) { return App.comprimirDataUrl(x.dataUrl, 170000).then(function (u) { S.draft.fotos.push({ id: nid(), nombre: f.name.replace(/\.pdf$/i, '') + ' pág. ' + x.pag + '.jpg', dataUrl: u, dePdf: true }); }); })).then(function () {
-              pdf.estado = r.imagenes.length ? 'imagenes' : 'texto'; pdf.imgs = usadas.length;
-              App.toast(r.imagenes.length ? f.name + ' trae ' + r.imagenes.length + ' hoja(s) en imagen. ' + (usadas.length ? 'Se agregaron ' + usadas.length + ' como fotos. ' : '') + 'No se resumió porque la IA no está disponible (' + (S.ia.motivo || 'sin IA') + ').' : 'Se copió el texto de ' + f.name + ' sin resumir: la IA no está disponible (' + (S.ia.motivo || 'sin IA') + ').', 'error');
+              pdf.estado = 'sinia'; pdf.imgs = usadas.length;
+              App.toast('No se pudo resumir ' + f.name + ': la IA no está disponible (' + (S.ia.motivo || 'sin IA') + '). No se copió nada al campo del requerimiento. Abre la app en claude.ai desde Chrome y vuelve a subir el PDF.', 'error');
               pinta();
               });
             }
