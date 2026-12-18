@@ -408,11 +408,12 @@
     return [
       'Eres un ingeniero de aplicaciones senior de Solmei, empresa mexicana de automatización industrial. Analiza el levantamiento técnico y propón el alcance para cotizar.',
       'Responde SOLO con un objeto JSON válido, sin texto antes ni después, con esta forma exacta:',
-      '{"resumen": string, "explicaciones": {"controles": string, "automatizacion": string, "mecanica": string}, "alcance": {"controles": [string], "automatizacion": [string], "mecanica": [string]}, "materiales": [{"codigo": string, "cantidad": number, "motivo": string, "disciplina": "controles"|"automatizacion"|"mecanica"}], "horas": [{"disciplina": "controles"|"automatizacion"|"mecanica", "rol": "programacion"|"diseno"|"tecnicos"|"ayudantes", "horas": number, "concepto": string}], "supuestos": [{"tipo": "supuesto"|"faltante", "seccion": "controles"|"automatizacion"|"mecanica"|"proyectos"|"general", "texto": string}]}',
-      'Reglas: usa solo códigos del catálogo. No inventes precios. Las explicaciones van en español claro, para alguien sin formación en controles, con máximo 3 oraciones por disciplina; si una disciplina no aplica escribe "Sin trabajos de esta disciplina según el levantamiento.". Todo dato que no esté en el levantamiento y que hayas tenido que suponer va en supuestos con tipo "supuesto". Todo dato necesario que no puedas suponer con seguridad va con tipo "faltante". Incluye horas de diseño, programación, técnicos y ayudantes por disciplina. No uses guiones largos.',
-      'CATÁLOGO (codigo | disciplina | descripción | unidad):', cat,
-      (base && base.length ? ['BASE DE PRECIOS DE SOLMEI (id | categoría | descripción | modelo | marca). Son materiales reales que Solmei ya cotizó. Cuando un material del levantamiento corresponda a uno de esta lista, usa su id (por ejemplo M00030) como "codigo" e indica su "disciplina". Usa los códigos del CATÁLOGO solo para lo que no tenga equivalente en esta lista. No repitas el mismo material con los dos códigos.',
-        base.map(function (b) { return b.id + ' | ' + b.cat + ' | ' + b.descripcion + ' | ' + (b.modelo || '') + ' | ' + (b.marca || ''); }).join('\n')].join('\n') : ''),
+      '{"resumen": string, "explicaciones": {"controles": string, "automatizacion": string, "mecanica": string}, "alcance": {"controles": [string], "automatizacion": [string], "mecanica": [string]}, "materiales": [{"codigo": string, "cantidad": number, "motivo": string, "disciplina": "controles"|"automatizacion"|"mecanica", "descripcion": string}], "horas": [{"disciplina": "controles"|"automatizacion"|"mecanica", "rol": "programacion"|"diseno"|"tecnicos"|"ayudantes", "horas": number, "concepto": string}], "supuestos": [{"tipo": "supuesto"|"faltante", "seccion": "controles"|"automatizacion"|"mecanica"|"proyectos"|"general", "texto": string}]}',
+      'Reglas: ' + (base && base.length ? 'usa ids de la BASE DE PRECIOS o "NUEVO".' : 'usa solo códigos del catálogo.') + ' No inventes precios. Las explicaciones van en español claro, para alguien sin formación en controles, con máximo 3 oraciones por disciplina; si una disciplina no aplica escribe "Sin trabajos de esta disciplina según el levantamiento.". Todo dato que no esté en el levantamiento y que hayas tenido que suponer va en supuestos con tipo "supuesto". Todo dato necesario que no puedas suponer con seguridad va con tipo "faltante". Incluye horas de diseño, programación, técnicos y ayudantes por disciplina. No uses guiones largos.',
+      (base && base.length ? ['BASE DE PRECIOS DE SOLMEI (id | categoría | descripción | modelo | marca). Son materiales reales que Solmei ya cotizó. Revisa CADA material del levantamiento contra esta lista: si uno corresponde (mismo tipo de material y cumple la especificación), usa su id (por ejemplo M00030) como "codigo" e indica su "disciplina". Si el texto del requerimiento ya trae "Base: M#####" para un material, usa ese id salvo que no corresponda.',
+        'Si un material no tiene equivalente en la lista, usa "codigo": "NUEVO" y escribe en "descripcion" el material con su especificación (por ejemplo "Sensor de presión 0 a 10 V, 0 a 1000 psi"). No repitas el mismo material.',
+        base.map(function (b) { return b.id + ' | ' + b.cat + ' | ' + b.descripcion + ' | ' + (b.modelo || '') + ' | ' + (b.marca || ''); }).join('\n')].join('\n')
+        : 'CATÁLOGO (codigo | disciplina | descripción | unidad):\n' + cat),
       'LEVANTAMIENTO',
       'Cliente: ' + input.cliente, 'Planta: ' + (input.planta || 'sin dato'), 'Ubicación respecto a Solmei: ' + (input.ubicacion || 'sin definir'),
       'Título: ' + input.titulo, 'Notas del levantamiento:', String(input.notas || '').slice(0, 6000),
@@ -435,7 +436,7 @@
       if (!x || typeof x.codigo !== 'string') return;
       var q = Number(x.cantidad);
       if (!isFinite(q) || q <= 0) return;
-      var m = { codigo: x.codigo.trim(), cantidad: round2(q), motivo: String(x.motivo || '').slice(0, 200), descripcion: x.descripcion ? String(x.descripcion).slice(0, 200) : undefined };
+      var m = { codigo: x.codigo.trim(), cantidad: round2(q), motivo: String(x.motivo || '').slice(0, 200), descripcion: x.descripcion ? String(x.descripcion).slice(0, 200) : undefined, disciplina: D.DISCIPLINAS.indexOf(x.disciplina) >= 0 ? x.disciplina : undefined };
       var b = x.base;
       if (b && typeof b === 'object' && D.DISCIPLINAS.indexOf(b.seccion) >= 0 && isFinite(Number(b.precio))) {
         var t = function (v, n) { return String(v == null ? '' : v).slice(0, n || 200); };
@@ -518,8 +519,9 @@
         if (!(b.precio > 0)) addSup({ tipo: 'faltante', seccion: b.seccion, texto: 'Precio por definir de ' + b.descripcion + ' (' + (b.refId || r.codigo) + ').' });
       } else if (c) p = nuevaPartida('materiales', c.disciplina, { codigo: c.codigo, descripcion: c.descripcion, unidad: c.unidad, cantidad: r.cantidad, precio: c.precio, motivo: r.motivo || '' });
       else {
-        p = nuevaPartida('materiales', 'controles', { codigo: r.codigo, descripcion: r.descripcion || ('Partida no catalogada ' + r.codigo), unidad: 'pza', cantidad: r.cantidad, precio: 0, motivo: r.motivo || '', noCatalogado: true });
-        addSup({ tipo: 'faltante', seccion: 'controles', texto: 'Precio por definir de la partida no catalogada ' + r.codigo + '.' });
+        var secN = D.DISCIPLINAS.indexOf(r.disciplina) >= 0 ? r.disciplina : 'controles';
+        p = nuevaPartida('materiales', secN, { codigo: r.codigo === 'NUEVO' ? 'NUEVO' : r.codigo, descripcion: r.descripcion || ('Partida no catalogada ' + r.codigo), unidad: 'pza', cantidad: r.cantidad, precio: 0, motivo: r.motivo || '', noCatalogado: true });
+        addSup({ tipo: 'faltante', seccion: secN, texto: r.codigo === 'NUEVO' ? 'No está en la base de precios: cotizar con proveedor ' + (r.descripcion || 'el material') + '.' : 'Precio por definir de la partida no catalogada ' + r.codigo + '.' });
       }
       merged[k] = p;
       P.materiales.push(p);

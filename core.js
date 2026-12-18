@@ -381,14 +381,56 @@
       img.src = u;
     });
   };
-  App.candidatosBase = function (texto, limite) {
-    if (!S.mat) return [];
-    var stop = { para: 1, con: 1, los: 1, las: 1, del: 1, una: 1, que: 1, por: 1, sin: 1, como: 1, debe: 1, este: 1, esta: 1, sobre: 1, entre: 1, cada: 1, tipo: 1, solmei: 1, cliente: 1, linea: 1, equipo: 1 };
-    var w = {}; E.norm(texto).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).forEach(function (p) { if (p.length > 3 && !stop[p]) w[p] = 1; });
-    var palabras = Object.keys(w); if (!palabras.length) return [];
+  /* Sinónimos para buscar en la base: el cliente y el proveedor no siempre nombran igual el mismo material. */
+  App.SINONIMOS = [
+    ['manometro', 'pressure gauge', 'gauge', 'vacuometro'],
+    ['frl', 'rfl', 'filtro regulador', 'lubricador', 'unidad de mantenimiento', 'regulador'],
+    ['amplificador', 'booster', 'multiplicador de presion'],
+    ['distribuidor', 'manifold', 'multiple', 'colector'],
+    ['valvula', 'electrovalvula', 'valve', 'solenoide'],
+    ['sensor de presion', 'transductor', 'transmisor de presion', 'pressure sensor', 'pressure transmitter', 'presostato', 'switch de presion'],
+    ['manguera', 'hose', 'tubing', 'tubo'],
+    ['clema', 'borne', 'terminal block', 'bornera'],
+    ['torreta', 'andon', 'semaforo', 'stack light', 'baliza', 'columna de luz'],
+    ['fuente', 'power supply', 'fuente de poder', 'fuente de alimentacion'],
+    ['relevador', 'rele', 'relay', 'relevo'],
+    ['interruptor termomagnetico', 'breaker', 'pastilla', 'termomagnetico', 'guardamotor'],
+    ['paro de emergencia', 'hongo', 'e-stop', 'emergency stop'],
+    ['supresor', 'transientes', 'picos', 'surge', 'sobretension'],
+    ['canaleta', 'ducto', 'canalizacion', 'tuberia conduit', 'conduit', 'charola'],
+    ['gabinete', 'tablero', 'enclosure', 'panel'],
+    ['hmi', 'pantalla', 'panelview', 'touch'],
+    ['plc', 'controlador', 'compactlogix', 'micro850', 's7-1200', 's7-1500'],
+    ['variador', 'vfd', 'drive', 'powerflex', 'sinamics'],
+    ['cilindro', 'piston', 'actuador neumatico'],
+    ['inductivo', 'proximidad', 'proximity'],
+    ['fotoelectrico', 'photoelectric', 'fotocelda'],
+    ['encoder', 'codificador'],
+    ['servomotor', 'servo'],
+    ['conector', 'connector', 'cordset']
+  ].map(function (g) { return g.map(function (t) { return E.norm(t); }); });
+  function palabrasDe(texto) {
+    var stop = { para: 1, con: 1, los: 1, las: 1, del: 1, una: 1, que: 1, por: 1, sin: 1, como: 1, debe: 1, este: 1, esta: 1, sobre: 1, entre: 1, cada: 1, tipo: 1, solmei: 1, cliente: 1, linea: 1, equipo: 1, base: 1, precios: 1 };
+    var t = ' ' + E.norm(texto).replace(/[^a-z0-9 -]/g, ' ').replace(/\s+/g, ' ') + ' ', w = {};
+    t.split(' ').forEach(function (p) { if (p.length > 3 && !stop[p]) w[p] = 1; });
+    App.SINONIMOS.forEach(function (g) {
+      if (!g.some(function (x) { return t.indexOf(' ' + x + ' ') >= 0 || (x.length > 5 && t.indexOf(' ' + x) >= 0); })) return;
+      g.forEach(function (x) { x.split(' ').forEach(function (p) { if (p.length > 2 && !stop[p]) w[p] = 1; }); });
+    });
+    return Object.keys(w);
+  }
+  var filasUnicas = null, filasDe = null;
+  function unicas() {
+    if (filasDe === S.mat && filasUnicas) return filasUnicas;
     var mejor = {};
     S.mat.filas.forEach(function (m) { var a = mejor[m.id]; if (!a || (m.veces || 0) > (a.veces || 0)) mejor[m.id] = m; });
-    var filas = Object.keys(mejor).map(function (k) { return mejor[k]; });
+    filasDe = S.mat; filasUnicas = Object.keys(mejor).map(function (k) { return mejor[k]; });
+    return filasUnicas;
+  }
+  App.candidatosBase = function (texto, limite) {
+    if (!S.mat) return [];
+    var palabras = palabrasDe(texto); if (!palabras.length) return [];
+    var filas = unicas();
     var df = {}; palabras.forEach(function (p) { df[p] = 0; });
     filas.forEach(function (m) { palabras.forEach(function (p) { if (m._t.indexOf(p) >= 0) df[p]++; }); });
     palabras = palabras.filter(function (p) { return df[p] > 0 && df[p] < filas.length * 0.3; });
@@ -397,6 +439,19 @@
       return { m: m, n: n };
     }).filter(function (x) { return x.n > 0; }).sort(function (a, b) { return b.n - a.n || (b.m.veces || 0) - (a.m.veces || 0); })
       .slice(0, limite || 150).map(function (x) { return x.m; });
+  };
+  /* Candidatos para un levantamiento completo: primero los ids que ya trae el texto (por ejemplo del resumen del PDF),
+     luego los mejores de cada renglón (cada material pedido tiene sus opciones) y al final los del texto completo. */
+  App.candidatosLev = function (texto, limite) {
+    if (!S.mat) return [];
+    limite = limite || 200;
+    var out = [], ya = {}, porId = {};
+    unicas().forEach(function (m) { porId[m.id] = m; });
+    var add = function (m) { if (m && !ya[m.id] && out.length < limite) { ya[m.id] = 1; out.push(m); } };
+    (String(texto).match(/\bM\d{5}\b/g) || []).forEach(function (id) { add(porId[id]); });
+    String(texto).split(/\n|\. /).forEach(function (r) { if (r.trim().length > 3) App.candidatosBase(r, 4).forEach(add); });
+    App.candidatosBase(texto, limite).forEach(add);
+    return out;
   };
   /* Convierte los ids de la base que eligió la IA en partidas con proveedor, precio y entrega. */
   App.resolverBase = function (res, cand) {
@@ -494,6 +549,44 @@
     });
   };
   /* Resumen con IA de lo que sirve para cotizar. Devuelve el texto o null si no hay IA en esta vista. */
+  /* Revisa cada renglón de MATERIALES del resumen contra la base de precios y le agrega lo que encontró:
+     "Base: M00000 descripción (marca modelo), $precio" o "No está en la base: cotizar con proveedor". */
+  App.revisarEnBase = function (texto, sample) {
+    if (!S.mat) return Promise.resolve(texto);
+    var lineas = texto.split('\n'), dentro = false, idx = [];
+    lineas.forEach(function (l, i) {
+      var t = l.trim();
+      if (/^[A-ZÁÉÍÓÚÑ ]{6,}:?$/.test(t)) { dentro = /^MATERIALES/.test(t); return; }
+      if (dentro && /^-\s*[^|]+\|[^|]+/.test(t)) idx.push(i);
+    });
+    if (!idx.length) return Promise.resolve(texto);
+    var pedidos = idx.map(function (i) { var c = lineas[i].replace(/^\s*-\s*/, '').split('|').map(function (x) { return x.trim(); }); return { i: i, cant: c[0], mat: c[1] || '', esp: c.slice(2).join(' ') }; });
+    var cand = [], ya = {};
+    pedidos.forEach(function (p) { App.candidatosBase(p.mat + ' ' + p.esp, 8).forEach(function (m) { if (!ya[m.id]) { ya[m.id] = 1; cand.push(m); } }); });
+    var porId = {}; cand.forEach(function (m) { porId[m.id] = m; });
+    var marca = function (p, r) {
+      var m = r && porId[r.id];
+      var fin = m ? 'Base: ' + m.id + ' ' + m.descripcion.slice(0, 70) + ([m.marca, m.modelo].filter(Boolean).length ? ' (' + [m.marca, m.modelo].filter(Boolean).join(' ') + ')' : '') + ', ' + E.money(App.precioMat(m)) + (r.nota ? '. Revisar: ' + String(r.nota).slice(0, 120) : '')
+        : 'No está en la base: cotizar con proveedor';
+      lineas[p.i] = '- ' + [p.cant, p.mat, p.esp].filter(function (x, k) { return k < 2 || x; }).join(' | ') + ' | ' + fin;
+    };
+    if (!cand.length || typeof sample.json !== 'function') { pedidos.forEach(function (p) { marca(p, null); }); return Promise.resolve(lineas.join('\n')); }
+    var prompt = [
+      'Eres comprador técnico de Solmei. Para cada material que pide el cliente, elige de la BASE DE PRECIOS el que le corresponde (mismo tipo de material y que cumpla o pueda cumplir la especificación). Si ninguno corresponde, pon id null. No elijas uno de otro tipo solo por parecerse.',
+      'Si el que eliges no confirma algún dato de la especificación (rango, presión, voltaje, medida), escribe en "nota" qué hay que revisar, en pocas palabras y sin guiones largos.',
+      'Responde SOLO con JSON: {"materiales":[{"n": número del pedido, "id": "M00000" o null, "nota": string}]}',
+      'PEDIDOS (n | cantidad | material | especificación):',
+      pedidos.map(function (p, k) { return (k + 1) + ' | ' + p.cant + ' | ' + p.mat + ' | ' + p.esp; }).join('\n'),
+      'BASE DE PRECIOS (id | descripción | modelo | marca):',
+      cand.map(function (m) { return m.id + ' | ' + m.descripcion + ' | ' + (m.modelo || '') + ' | ' + (m.marca || ''); }).join('\n')
+    ].join('\n');
+    return Promise.resolve(sample.json(prompt, { modelTier: 'default' })).then(function (res) {
+      if (typeof res === 'string') res = JSON.parse(res.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, ''));
+      var r = {}; ((res && res.materiales) || []).forEach(function (x) { if (x && porId[x.id]) r[Number(x.n)] = x; });
+      pedidos.forEach(function (p, k) { marca(p, r[k + 1]); });
+      return lineas.join('\n');
+    });
+  };
   App.resumirPdf = function (nombre, lectura) {
     return App.cap('sample').then(function (sample) {
       if (!sample) { App.revisarIA(); return null; }
@@ -503,15 +596,21 @@
         if (imgs.length && l && l.images) opts.images = imgs.map(function (x) { return dataUrlToBlob(x.dataUrl); });
         else if (!lectura.texto.trim()) return null;
         var prompt = [
-          'Eres ingeniero de aplicaciones de Solmei, empresa mexicana de automatización industrial. Te paso el texto y, si las hay, las imágenes de las hojas de un PDF de requerimiento de un cliente ("' + nombre + '"). Cada cliente usa un formato distinto.',
-          'Extrae SOLO lo que sirve para cotizar. Usa los títulos que traiga el documento cuando existan (por ejemplo Objetivo, Alcance, Descripción del servicio, Materiales requeridos, Cantidades, Especificaciones técnicas, Secuencia de operación, Seguridad, Entregables, Fechas, Información requerida en la cotización).',
-          'Copia completas las listas de materiales o servicios con su cantidad y descripción, y los datos técnicos con sus números y unidades (presiones, voltajes, medidas, tiempos, marcas, modelos).',
-          'En la primera línea pon, si aparecen: solicitante, empresa, fecha requerida de la cotización y si requiere levantamiento.',
-          'Omite logos, encabezados repetidos, números de formato o revisión, instrucciones para llenar el formulario, casillas vacías y textos legales genéricos. No inventes datos ni agregues opiniones.',
-          'Responde en español, en texto plano: títulos en MAYÚSCULAS y viñetas con "- ". Máximo 7000 caracteres.',
+          'Eres ingeniero de aplicaciones de Solmei, empresa mexicana de automatización industrial. Te paso el texto y, si las hay, las imágenes de las hojas de un PDF de requerimiento de un cliente ("' + nombre + '"). Cada cliente usa un formato distinto: busca la información aunque venga con otros títulos (objetivo, alcance, descripción del servicio, cantidad, especificaciones, secuencia de operación, etc.).',
+          'Haz un resumen para preparar la propuesta. Usa SIEMPRE estos cinco apartados, en este orden y con estos títulos exactos:',
+          'DATOS DE LA SOLICITUD: cliente, quién lo pide, fecha en que se requiere la cotización y si requiere levantamiento (con horario si lo dice).',
+          'QUÉ SE VA A HACER: objetivo y alcance del trabajo en pocas viñetas; qué entrega Solmei (diseño, fabricación, programación, instalación, puesta en marcha, etc.).',
+          'CÓMO SE VA A HACER: la solución técnica con sus números y unidades (presiones, voltajes, tiempos, medidas, marcas, modelos), la secuencia de operación numerada si la trae y las condiciones o normas que pida el cliente.',
+          'MATERIALES: un renglón por material, con este formato exacto: "- cantidad | material | especificación". Si no trae cantidad escribe "s/c". Incluye los que pide el cliente y los que el texto mencione como parte del equipo. Junta en un renglón los consumibles genéricos (clemas, canalización, accesorios). Si el cliente acepta equivalentes, dilo en un renglón aparte que empiece con "Nota:".',
+          'PENDIENTES POR CONFIRMAR EN EL LEVANTAMIENTO: datos que faltan en el PDF y que se necesitan para cotizar, como preguntas cortas.',
+          'Si un apartado no viene en el PDF, escribe debajo "- No viene en el PDF". No inventes datos. No copies logos, encabezados repetidos, números de formato o revisión, instrucciones para llenar el formulario, casillas vacías ni textos legales.',
+          'Responde en español, en texto plano: títulos en MAYÚSCULAS, viñetas con "- ", sin tablas, sin negritas y sin guiones largos. Máximo 6000 caracteres.',
           '', 'TEXTO DEL PDF:', lectura.texto.slice(0, 20000) || '(sin texto: todo viene en las imágenes)'
         ].join('\n');
-        return sample(prompt, opts).then(function (r) { var t = String((r && r.text) || '').trim(); return t || null; });
+        return sample(prompt, opts).then(function (r) {
+          var t = String((r && r.text) || '').trim(); if (!t) return null;
+          return App.revisarEnBase(t, sample).catch(function () { return t; });
+        });
       });
     }).catch(function (e) { S.ia.motivo = App.motivoIA(e); S.ia.estado = 'error'; if (App.ui.refrescarIA) App.ui.refrescarIA(); return null; });
   };
@@ -653,7 +752,7 @@
     var pr = E.puede(S.role, 'procesar'); if (!pr.ok) { App.toast(pr.msg, 'error'); return Promise.resolve(); }
     S.busy[levId] = 'Analizando el levantamiento…'; App.ui.render();
     var lev = E.clone(base), raw = null, motor = 'reglas', aviso = '';
-    var cand = App.candidatosBase([lev.titulo, lev.notas, lev.pdfTexto].join(' '), 150);
+    var cand = App.candidatosLev([lev.titulo, lev.notas, lev.pdfTexto].join('\n'), 200);
     return App.cap('sample').then(function (sample) {
       if (!sample) { return App.revisarIA().then(function (r) { aviso = 'Sin IA: ' + r.motivo + '. Se usó el motor de reglas (solo palabras clave; no lee fotos).'; }); }
       var opts = { modelTier: 'default', cache: false };
