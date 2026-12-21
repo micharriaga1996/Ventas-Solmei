@@ -71,6 +71,12 @@ Scripts clásicos (sin módulos) cargados en este orden por `index.html`; cada u
 - `App.cargarDatos()` (`core.js`) los lee al arrancar. Si no existen, la app usa los ejemplos de `data.js`. Al publicar el artifact se suben como archivos del artifact; nunca se suben a GitHub.
 - Altas y cambios de empresas, contactos y personal se guardan en la db (`empresas/{id}`, `contactos/{id}`, `personal/{id}`) y se sobreponen a `base.json` por id.
 
+## Formatos de Solmei (formatos.js)
+
+- La pestaña Cotización descarga la propuesta en el formato Word de Solmei (`App.propuestaWord`) y el Excel LM y COT (`App.excelLmCot`). Las plantillas están en `datos/plantillas/` (fuera de git) y salen de los archivos originales con `python3 -I herramientas/plantillas.py FORMATO_DE_PROPUESTA.docx LM_Y_COT.xlsm datos/plantillas`.
+- Se edita el XML con JSZip (`vendor/jszip.min.js`, cargado solo al descargar), así se conservan diseño, fórmulas y macros. El Word usa marcas `«CAMPO»` y renglones `«L:lista»` que se repiten. El Excel llena COTIZACION (partida A con el precio de venta) y LM PARTIDA A (materiales eléctricos 15 a 26 y mecánicos 31 a 49, mano de obra agrupada 54 a 62, viáticos 67 a 69, transporte 74 a 77 y los % de la cascada en H83 a H89); quita los resultados guardados de las fórmulas y `calcChain.xml` para que Excel recalcule al abrir. El total de K90 coincide con el subtotal de la app.
+- Cuando Michelle pida una propuesta en el chat, se arma con estas mismas funciones (por ejemplo con Playwright sobre la app local) o a mano sobre las mismas plantillas.
+
 ## Precio de venta (engine.js)
 
 Misma cascada que las hojas LM PARTIDA: costo directo (materiales con IVA opcional × 1.16 por partida + mano de obra + viáticos) → + ganancia (30 %, sin redondeo) → + factor de riesgo (10 %) → + colchón para descuento (% de la empresa) → + marketing (% de la empresa), cada paso con ROUNDUP a pesos. Al final se resta el descuento al cliente (hoja COTIZACIÓN). `parametrosPrecio` resuelve cada % en orden general → empresa → cambio en la cotización (`lev.precio`); `editarPrecio` exige el permiso `margen` (Aplicaciones y Gerencia). La cotización guarda el precio como foto (`cotizacion.precio`). El documento para el cliente no muestra costos de materiales.

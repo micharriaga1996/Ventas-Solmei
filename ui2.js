@@ -169,7 +169,7 @@
   function tabCotizacion(lev) {
     var c = lev.cotizacion, vig = c && !c.obsoleta, foto = (S.fotos[lev.id] || [])[0];
     var doc = E.cotizacionDoc(lev, S.cfg, foto ? foto.dataUrl : null, App.empresaDe(lev)), top = '';
-    var barra = '<div class="row" style="margin:10px 0 14px">' + btn('xlsx', 'Lista en Excel (.xlsx)', { icon: 'download' }) + btn('md', 'Vista previa en .md', { icon: 'file' }) + btn('html', 'Documento HTML (.html)', { icon: 'download' }) +
+    var barra = '<div class="row" style="margin:10px 0 14px">' + btn('word', 'Propuesta formato Solmei (Word)', { cls: 'primary', icon: 'download' }) + btn('lmcot', 'Excel LM y COT (.xlsm)', { icon: 'download' }) + btn('xlsx', 'Lista en Excel (.xlsx)', { icon: 'download' }) + btn('md', 'Vista previa en .md', { icon: 'file' }) + btn('html', 'Documento HTML (.html)', { icon: 'download' }) +
       (vig ? btn('correo', lev.cotizacion.enviada ? 'Ver correo del envío' : 'Preparar envío por correo', { icon: 'mail', cls: lev.cotizacion.enviada ? '' : 'primary' }) : '') + '</div>';
     if (c && c.obsoleta) top += '<div class="banner warn">' + ico('alert') + '<span>La cotización ' + esc(c.folio) + ' (revisión ' + c.revision + ') quedó obsoleta porque se reabrió la revisión. Al confirmar de nuevo se genera la revisión ' + (c.revision + 1) + ' con el mismo folio.</span></div>';
     if (vig) top += '<div class="banner">' + ico('check') + '<span>Cotización <b class="mono">' + esc(c.folio) + '</b>, revisión ' + c.revision + ', generada por ' + esc(rolCorto(c.generadaPor)) + ' el ' + esc(fechaCorta(c.generadaEn)) + '.' + (c.enviada ? ' Enviada a ' + esc(c.enviada.para) + ' el ' + esc(fechaCorta(c.enviada.en)) + '.' : ' Falta registrar el envío al cliente.') + '</span></div>';
@@ -304,6 +304,21 @@
     if (typeof XLSX === 'undefined') { App.saveFile(fileName(lev, 'Materiales', 'csv'), csvDe(lev)).then(function (r) { App.toast('No se pudo cargar el generador de Excel. Se guardó un CSV de materiales.'); fin(r); }); return; }
     var data; try { data = xlsxDe(lev); } catch (e) { return App.toast('No se pudo armar el Excel: ' + e.message, 'error'); }
     App.saveFile(fileName(lev, 'Lista de cotizacion', 'xlsx'), data).then(function (r) { fin(r, 'Excel guardado.'); });
+  };
+  A.word = function () {
+    var lev = cur(); if (!lev || !lev.procesado) return;
+    App.toast('Armando la propuesta en formato Solmei…');
+    App.propuestaWord(lev).then(function (data) { return App.saveFile(fileName(lev, 'Propuesta Solmei', 'docx'), data); })
+      .then(function (r) { fin(r, 'Propuesta en Word guardada. Al abrirla, acepta actualizar el índice.'); })
+      .catch(function (e) { App.toast('No se pudo armar el Word: ' + (e.message || e), 'error'); });
+  };
+  A.lmcot = function () {
+    var lev = cur(); if (!lev || !lev.procesado) return;
+    App.toast('Llenando el Excel LM y COT…');
+    var avisos = [];
+    App.excelLmCot(lev).then(function (r) { avisos = r.avisos; return App.saveFile(fileName(lev, 'LM y COT', 'xlsm'), r.data); })
+      .then(function (r) { fin(r, 'Excel LM y COT guardado. Al abrirlo, habilita el contenido para que recalcule.'); if (avisos.length) App.toast(avisos.join(' '), 'error'); })
+      .catch(function (e) { App.toast('No se pudo armar el Excel: ' + (e.message || e), 'error'); });
   };
   A.html = function () { var lev = cur(); App.saveFile(fileName(lev, 'Propuesta', 'html'), E.docToHTML(docActual(lev), true)).then(function (r) { fin(r, 'HTML guardado. Ábrelo en el navegador para imprimir o guardar como PDF.'); }); };
   A.md = function () {
