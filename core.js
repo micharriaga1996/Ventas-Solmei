@@ -833,7 +833,16 @@
   /* ---------------------------------------------------------------------- descargas y copia */
   App.saveFile = function (filename, data) {
     return App.cap('downloads').then(function (dl) {
-      if (!dl) return { ok: false, reason: 'no_disponible' };
+      if (!dl) {
+        if (window.claude) return { ok: false, reason: 'no_disponible' };
+        /* versión local: descarga normal del navegador */
+        try {
+          var a = document.createElement('a'), url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]));
+          a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+          return { ok: true };
+        } catch (e) { return { ok: false, reason: 'no_disponible' }; }
+      }
       return dl.save({ filename: filename, data: data }).then(function () { return { ok: true }; }, function (e) { return { ok: false, reason: (e && e.code) || 'error' }; });
     });
   };
