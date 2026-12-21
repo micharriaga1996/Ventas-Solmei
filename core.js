@@ -354,7 +354,7 @@
   App.MAX_FOTOS_IA = 6;
   /* Estado de la IA en esta vista, para avisar en el formulario y en la bitácora por qué no se usó. */
   S.ia = { estado: 'revisando', imagenes: false, motivo: '' };
-  var MOTIVOS = { not_granted: 'no diste permiso para usar la IA en esta app', rate_limited: 'se alcanzó el límite de uso de la IA; intenta en unos minutos', unavailable: 'la IA no está disponible en este momento' };
+  var MOTIVOS = { not_granted: 'no diste permiso para usar la IA en esta app', rate_limited: 'se alcanzó el límite de uso de la IA; intenta en unos minutos', unavailable: 'la IA no está disponible en este momento', image_rejected: 'la IA rechazó las imágenes (demasiadas o muy pesadas)', session_expired: 'tu sesión de Claude expiró; vuelve a iniciar sesión', upstream_error: 'la IA tuvo una falla temporal; intenta de nuevo' };
   App.motivoIA = function (e) { var c = e && e.code; return MOTIVOS[c] || ('error de la IA' + (c ? ' (' + c + ')' : '') + (e && e.message ? ': ' + String(e.message).slice(0, 120) : '')); };
   App.revisarIA = function () {
     return App.cap('sample').then(function (sample) {
@@ -592,9 +592,32 @@
       if (!sample) { App.revisarIA(); return null; }
       var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
       return lim.then(function (l) {
-        var opts = { modelTier: 'default' }, imgs = lectura.imagenes;
-        if (imgs.length && l && l.images) opts.images = imgs.map(function (x) { return dataUrlToBlob(x.dataUrl); });
-        else if (!lectura.texto.trim()) return null;
+        var opts = { modelTier: 'default' }, imgs = lectura.imagenes, max = App.maxImagenes(l);
+        if (imgs.length && max) {
+          /* si hay más hojas que imágenes por llamada, primero se transcriben por tandas y el resumen se hace con ese texto */
+          if (imgs.length > max) return transcribirHojas(sample, nombre, imgs, max).then(function (t) {
+            return resumirCon(sample, nombre, lectura.texto + '\n\nCONTENIDO DE LAS HOJAS EN IMAGEN:\n' + t, { modelTier: 'default' });
+          });
+          opts.images = imgs.map(function (x) { return dataUrlToBlob(x.dataUrl); });
+        } else if (!lectura.texto.trim()) return null;
+        return resumirCon(sample, nombre, lectura.texto, opts);
+      });
+    }).catch(function (e) { S.ia.motivo = App.motivoIA(e); S.ia.estado = 'error'; if (App.ui.refrescarIA) App.ui.refrescarIA(); return null; });
+  };
+  App.maxImagenes = function (l) { return l && l.images ? Math.max(0, Number(l.images.maxCount) || 4) : 0; };
+  function transcribirHojas(sample, nombre, imgs, max) {
+    var tandas = [], out = [];
+    for (var i = 0; i < imgs.length; i += max) tandas.push(imgs.slice(i, i + max));
+    return tandas.reduce(function (pr, t) {
+      return pr.then(function () {
+        var pags = t.map(function (x) { return x.pag; }).join(', ');
+        return sample('Son hojas (páginas ' + pags + ') de un PDF de requerimiento de un cliente ("' + nombre + '"), en orden. Transcribe en español, en texto plano, TODO el contenido técnico y comercial que traen: títulos, objetivo, alcance, descripciones, listas de materiales con cantidades y especificaciones, tablas (un renglón por fila con columnas separadas por " | "), secuencias, fechas y datos de contacto. Omite logos y textos de formato. Empieza cada hoja con "HOJA n:".', { modelTier: 'default', images: t.map(function (x) { return dataUrlToBlob(x.dataUrl); }) })
+          .then(function (r) { out.push(String((r && r.text) || '').trim()); });
+      });
+    }, Promise.resolve()).then(function () { return out.join('\n\n'); });
+  }
+  function resumirCon(sample, nombre, texto, opts) {
+    var lectura = { texto: texto };
         var prompt = [
           'Eres ingeniero de aplicaciones de Solmei, empresa mexicana de automatización industrial. Te paso el texto y, si las hay, las imágenes de las hojas de un PDF de requerimiento de un cliente ("' + nombre + '"). Cada cliente usa un formato distinto: busca la información aunque venga con otros títulos (objetivo, alcance, descripción del servicio, cantidad, especificaciones, secuencia de operación, etc.).',
           'Haz un resumen para preparar la propuesta. Usa SIEMPRE estos cinco apartados, en este orden y con estos títulos exactos:',
@@ -611,9 +634,7 @@
           var t = String((r && r.text) || '').trim(); if (!t) return null;
           return App.revisarEnBase(t, sample).catch(function () { return t; });
         });
-      });
-    }).catch(function (e) { S.ia.motivo = App.motivoIA(e); S.ia.estado = 'error'; if (App.ui.refrescarIA) App.ui.refrescarIA(); return null; });
-  };
+  }
 
   /* ---------------------------------------------------------------------- datos de ejemplo */
   App.buildSeeds = function (cfg, tnow) {
@@ -759,7 +780,7 @@
       var lim = typeof sample.limits === 'function' ? Promise.resolve(sample.limits()).catch(function () { return null; }) : Promise.resolve(null);
       return lim.then(function (l) {
         var fotos = (S.fotos[levId] || []).slice(0, App.MAX_FOTOS_IA);
-        if (l && l.images && fotos.length) opts.images = fotos.map(function (f) { return dataUrlToBlob(f.dataUrl); });
+        var maxI = App.maxImagenes(l); if (maxI && fotos.length) opts.images = fotos.slice(0, maxI).map(function (f) { return dataUrlToBlob(f.dataUrl); });
         return sample.json(E.promptFor(lev, S.cfg, cand), opts);
       }).then(function (res) {
         if (typeof res === 'string') res = JSON.parse(res.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, ''));
