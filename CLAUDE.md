@@ -82,3 +82,9 @@ Scripts clásicos (sin módulos) cargados en este orden por `index.html`; cada u
 Misma cascada que las hojas LM PARTIDA: costo directo (materiales con IVA opcional × 1.16 por partida + mano de obra + viáticos) → + ganancia (30 %, sin redondeo) → + factor de riesgo (10 %) → + colchón para descuento (% de la empresa) → + marketing (% de la empresa), cada paso con ROUNDUP a pesos. Al final se resta el descuento al cliente (hoja COTIZACIÓN). `parametrosPrecio` resuelve cada % en orden general → empresa → cambio en la cotización (`lev.precio`); `editarPrecio` exige el permiso `margen` (Aplicaciones y Gerencia). La cotización guarda el precio como foto (`cotizacion.precio`). El documento para el cliente no muestra costos de materiales.
 
 Mano de obra: técnicos y ayudantes por día, programación y diseño por hora, servicios terciarios con monto libre (`unidad` en `cfg.manoObra`). Importe = cantidad × personas × monto (`impHor`).
+
+## Versión web (Netlify + Supabase)
+
+- `nube.js` (cargado antes de `data.js`, junto con `vendor/supabase.min.js`) solo se activa fuera de Claude y fuera de localhost (o en localhost con `?nube`). Pide iniciar sesión con Supabase (correo y contraseña o enlace por correo; solo cuentas `@solmeiautomation.com`) y crea un `window.claude` equivalente: `db` sobre la tabla `docs` (col, id, data jsonb; tiempo real con `postgres_changes`), `user`, `sample` (función de Supabase `ia`, que llama a la API de Anthropic con el secreto `ANTHROPIC_API_KEY`, máximo 4 imágenes) y `downloads`. `ui2.js` espera `window.SOLMEI_LISTO` antes de `App.boot()`.
+- Los archivos de `datos/` se sirven desde la tabla `archivos` (partes base64), interceptando `fetch('datos/...')`. Nunca se suben a GitHub ni a Netlify.
+- Esquema y políticas RLS en `supabase/esquema.sql`; la función en `supabase/functions/ia/index.ts`. Netlify publica la carpeta tal cual (`netlify.toml`, sin build).

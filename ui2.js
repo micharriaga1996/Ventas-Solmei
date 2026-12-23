@@ -508,6 +508,6 @@
   ui.syncHash();
   ui.renderChrome();
   ui.render();
-  App.boot();
+  (window.SOLMEI_LISTO || Promise.resolve()).then(function () { App.boot(); });
   App._A = A; App._F = F;
 })();
