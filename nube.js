@@ -160,9 +160,38 @@
   }
   function chipSesion(email) {
     var d = document.createElement('div'); d.id = 'nube-sesion';
-    d.innerHTML = email.replace(/[<>&]/g, '') + '<a>Salir</a>';
-    d.querySelector('a').onclick = function () { sb.auth.signOut().then(function () { location.reload(); }); };
+    d.innerHTML = email.replace(/[<>&]/g, '') + '<a data-n="datos">Cargar datos</a><a data-n="salir">Salir</a><input type="file" multiple hidden accept=".json,.docx,.xlsm">';
+    var inp = d.querySelector('input');
+    d.querySelector('[data-n=salir]').onclick = function () { sb.auth.signOut().then(function () { location.reload(); }); };
+    d.querySelector('[data-n=datos]').onclick = function () {
+      alert('Elige los archivos de la carpeta datos de Solmei: base.json, materiales.json, propuesta-solmei.docx y lm-cot.xlsm. Solo una cuenta administradora puede cargarlos.');
+      inp.click();
+    };
+    inp.onchange = function () { cargarArchivos([].slice.call(inp.files)); inp.value = ''; };
     document.body.appendChild(d);
+  }
+  /* Sube los archivos de datos/ a la tabla archivos (solo administradoras, por RLS). */
+  var NOMBRES = { 'base.json': 'base.json', 'materiales.json': 'materiales.json', 'propuesta-solmei.docx': 'plantillas/propuesta-solmei.docx', 'lm-cot.xlsm': 'plantillas/lm-cot.xlsm' };
+  function cargarArchivos(files) {
+    var validos = files.filter(function (f) { return NOMBRES[f.name]; });
+    if (!validos.length) { alert('Ninguno de esos archivos es de datos de Solmei.'); return; }
+    var hechos = [];
+    validos.reduce(function (pr, f) {
+      return pr.then(function () {
+        return blobADataUrl(f).then(function (u) {
+          var b = u.slice(u.indexOf(',') + 1), partes = [];
+          for (var i = 0; i < b.length; i += 200000) partes.push({ nombre: NOMBRES[f.name], parte: partes.length, contenido: b.slice(i, i + 200000) });
+          return sb.from('archivos').delete().eq('nombre', NOMBRES[f.name]).then(function (r) {
+            if (r.error) throw r.error;
+            return sb.from('archivos').insert(partes);
+          }).then(function (r) { if (r.error) throw r.error; hechos.push(f.name); });
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      alert('Datos cargados: ' + hechos.join(', ') + '. La página se va a recargar.'); location.reload();
+    }, function (e) {
+      alert('No se pudieron cargar los datos' + (hechos.length ? ' (sí se cargaron: ' + hechos.join(', ') + ')' : '') + '. ' + (e && /row-level|policy/i.test(e.message || '') ? 'Tu cuenta no es administradora.' : ((e && e.message) || '')));
+    });
   }
   function entrar(session) {
     var email = (session.user && session.user.email) || '';
