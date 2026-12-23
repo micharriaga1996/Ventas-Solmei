@@ -4,3 +4,5 @@ datos/
 __pycache__/
 vista-previa-*.md
 *.pptx
+*.mp4
+*.mp3
